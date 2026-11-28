@@ -2,11 +2,11 @@
 id: 25
 title: Удаление отдельного источника
 track: product
-stage: review
+stage: merged
 branch: codex/25-source-delete
-pr:
+pr: https://github.com/andrey03410/hibiki/pull/41
 started: 2026-11-28
-merged:
+merged: 2026-11-28
 ---
 
 # 25. Удаление отдельного источника
@@ -30,6 +30,8 @@ merged:
 - [x] План — [plan.md](plan.md)
 - [x] Реализация и QG — [verify.md](verify.md)
 - [x] Проверка владельцем (автономный режим: не требуется)
-- [ ] Влито
+- [x] Влито
 
 ## Хвосты
+- 298 файлов andrey (2,4 ГБ, AAC/MP4 от 21.11.2026) остались без источников ещё до задачи
+  (прежний `deleteItem` не освобождал файлы). Удаление — только по отдельному решению владельца.
