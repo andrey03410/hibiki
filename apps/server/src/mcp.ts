@@ -23,6 +23,7 @@ import { allowedLocalPath } from "./media";
 import { HttpError, invariant } from "./errors";
 import { proposeReplacement } from "./replacement";
 import { replaceSource } from "./source-selection";
+import { deleteSources, MAX_SOURCE_DELETIONS } from "./source-removal";
 import { itemSummaries, McpMediaPages } from "./library-pages";
 import { hydrateLibraryItems, requireHistoryAccess } from "./library";
 
@@ -353,6 +354,15 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
       await s.library.deleteItem(ownerId, args.itemId);
       return { ok: true };
     },
+  );
+  tool(
+    "media_delete_sources",
+    "Удалить локальные файлы-источники своих записей, сохраняя записи, теги, плейлисты, историю и ссылки. Например, прежний MP3 после загрузки FLAC. Все пары выполняются вместе или ни одна. Нельзя удалить последний доступный источник, оригинал подготовленной копии и звук видеоряда; ссылки YouTube не удаляются. Если удаляется основной источник, основным становится лучший оставшийся. Файл уходит с диска и из квоты, когда на него больше ничто не ссылается; отмены нет.",
+    {
+      sources: z.array(z.object({ itemId: id, sourceId: id })).min(1).max(MAX_SOURCE_DELETIONS),
+      confirm: z.literal(true).describe("Подтверждение безвозвратного удаления файлов"),
+    },
+    (args) => deleteSources(s.db, s.storageRoot, ownerId, args.sources),
   );
   tool(
     "tags_list",

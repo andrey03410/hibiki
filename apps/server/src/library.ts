@@ -6,6 +6,7 @@ import { join, relative, resolve, sep } from "node:path";
 import { videoStreams } from "./visual-media";
 import { visualFields, visualSelect } from "./visual-fields";
 import { cleanupPreviousVisual } from "./visuals";
+import { retireUnusedFiles } from "./file-retirement";
 import { playbackFields } from "./media-playback";
 import { QUALITY_VERSION, itemAudioQuality, parseStoredQuality, qualityData, withOrigin } from "./media-quality";
 import type { Db } from "./db";
@@ -906,9 +907,13 @@ export class LibraryService {
           },
         });
       }
+      await lockStorage(tx);
       const oldVisual = await tx.itemVisual.findUnique({where:{itemId:id}});
+      const fileIds = (await tx.source.findMany({ where: { ownerId, itemId: id }, select: { fileId: true } })).map(source => source.fileId);
       await tx.item.delete({ where: { id } });
       await cleanupPreviousVisual(tx, ownerId, oldVisual);
+      // Files of the deleted item leave disk and quota unless another item uses them.
+      await retireUnusedFiles(tx, ownerId, fileIds);
       const settings = await tx.setting.findUnique({
         where: { userId: ownerId },
       });
