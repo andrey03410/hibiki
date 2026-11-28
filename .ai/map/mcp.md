@@ -18,7 +18,7 @@ SDK. Транспорт без серверной MCP-сессии, с JSON-от
 | Группа | Имена |
 |---|---|
 | Возможности | `capabilities` |
-| Медиатека | `media_list`, `media_get`, `media_import_youtube`, `media_download`, `media_refresh`, `media_propose_replacement`, `media_replace_source`, `media_import_local`, `media_upload_begin`, `media_update_many`, `media_delete` |
+| Медиатека | `media_list`, `media_get`, `media_import_youtube`, `media_download`, `media_refresh`, `media_propose_replacement`, `media_replace_source`, `media_import_local`, `media_upload_begin`, `media_update_many`, `media_delete`, `media_delete_sources` |
 | Теги | `tags_list`, `tag_save`, `tag_delete` |
 | Плейлисты | `playlists_list`, `playlist_get`, `playlist_validate`, `playlist_preview`, `playlist_explain`, `playlist_save`, `playlist_delete` |
 | Доступ по ссылке | `share_create`, `share_list`, `share_set_expiry`, `share_set_reshare`, `share_revoke`, `share_open`, `share_save`, `share_copy` |
@@ -68,6 +68,12 @@ SDK. Транспорт без серверной MCP-сессии, с JSON-от
 доступные записи. Позиция с `shared.delegated` поддерживает только прослушивание.
 Целиком можно сохранить живую подборку. Отдельное сохранение такого трека
 требует своей прямой ссылки автора.
+
+`media_delete_sources` (`confirm: true`, до 500 пар `{itemId, sourceId}`) удаляет
+локальные файлы-источники, сохраняя записи; все пары вместе или ни одной. Ответ —
+`deleted`, `removedFiles`, `freedBytes`, `items[{itemId, preferredSourceId}]`. Правила и
+отказы — в [media](media.md#удаление-источника-и-файлов). Найти прежние файлы помогает
+`media_list` `view=full`: у каждого источника есть `quality`.
 
 `media_replace_source` принимает `itemId` и ровно одно поле, `url` или `sourceId`.
 Собственный локальный источник можно выбрать по ID из этой или другой своей карточки.
