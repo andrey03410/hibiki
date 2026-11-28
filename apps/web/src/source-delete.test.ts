@@ -17,6 +17,7 @@ describe("deleteSourceBlock", () => {
     expect(deleteSourceBlock({ sources: [lone, youtube] }, youtube)).toBe("hidden");
     const borrowed = local("b", { shared: true });
     expect(deleteSourceBlock({ sources: [lone, borrowed] }, borrowed)).toBe("hidden");
+    expect(deleteSourceBlock({ sources: [lone, borrowed] }, lone)).toBe("hidden");
   });
   it("explains protected originals and the sound of a visual", () => {
     const original = local("wav", { status: "unavailable", reason: "unsupported_codec" });

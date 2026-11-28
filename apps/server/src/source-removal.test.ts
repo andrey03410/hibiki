@@ -10,6 +10,7 @@ import { createApp } from "./app";
 import { testContext } from "./test-utils";
 import { mediaBytes } from "./kaname";
 import { replaceSource } from "./source-selection";
+import { deleteSources } from "./source-removal";
 
 const run = promisify(execFile);
 
@@ -155,10 +156,27 @@ describe("deleting a single source", () => {
 
     const done = await mcp({ confirm: true, sources: [
       { itemId: first.item.id, sourceId: first.old.id },
+      { itemId: first.item.id, sourceId: first.old.id },
       { itemId: second.item.id, sourceId: second.old.id },
     ] });
     expect(done).toMatchObject({ deleted: 2, removedFiles: 2, freedBytes: Number(first.oldFile.bytes) + Number(second.oldFile.bytes) });
     expect([await exists(first.oldFile.path), await exists(second.oldFile.path)]).toEqual([false, false]);
+  });
+
+  it("does not report a reused import of a file that a parallel deletion just retired", async () => {
+    const { item, old, oldFile } = await upgraded();
+    const path = join(ctx.root, "a440.mp3");
+    await expect(ctx.library.importLocal(ctx.userId, path, {
+      itemId: item.id,
+      prepareValidateAccess: async () => {
+        await deleteSources(ctx.db, ctx.root, ctx.userId, [{ itemId: item.id, sourceId: old.id }]);
+        return async () => {};
+      },
+    })).rejects.toMatchObject({ code: "source_changed" });
+    expect(await exists(oldFile.path)).toBe(false);
+    const again = await ctx.library.importLocal(ctx.userId, path, { itemId: item.id });
+    expect(again.item.sources).toHaveLength(2);
+    expect(await exists(oldFile.path)).toBe(true);
   });
 
   it("frees the files of a deleted recording unless another recording uses them", async () => {

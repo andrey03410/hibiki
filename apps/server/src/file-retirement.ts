@@ -24,7 +24,8 @@ export async function retireUnusedFiles(tx: Tx, ownerId: string, fileIds: Iterab
     });
     for (const file of files) {
       await tx.mediaFile.delete({ where: { id: file.id } });
-      if (!file.path.startsWith("missing/"))
+      const missing = file.path.startsWith("missing/");
+      if (!missing)
         await tx.kanameStorage.create({
           data: {
             id: randomUUID(),
@@ -36,7 +37,7 @@ export async function retireUnusedFiles(tx: Tx, ownerId: string, fileIds: Iterab
           },
         });
       retired.count++;
-      retired.bytes += Number(file.bytes);
+      if (!missing) retired.bytes += Number(file.bytes);
       retired.hashes.push(file.hash);
     }
   }

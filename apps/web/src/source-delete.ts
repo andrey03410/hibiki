@@ -7,7 +7,8 @@ import type { ItemDto, SourceDto } from "@hibiki/contracts";
  */
 export function deleteSourceBlock(item: Pick<ItemDto, "sources" | "visual">, source: SourceDto): "hidden" | string | null {
   if (source.shared || source.provider !== "local") return "hidden";
-  if (!item.sources.some(other => other.id !== source.id && other.status === "available")) return "hidden";
+  // Like the server, only own sources keep the recording playable.
+  if (!item.sources.some(other => other.id !== source.id && !other.shared && other.status === "available")) return "hidden";
   if (source.reason === "unsupported_codec" && item.sources.some(other => other.id !== source.id && other.quality?.origin))
     return "Оригинал подготовленной копии: хранит исходное качество, поэтому не удаляется.";
   if (item.visual?.soundSourceId === source.id) return "Даёт звук видеоряду. Чтобы удалить файл, сначала снимите видеоряд.";

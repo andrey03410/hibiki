@@ -12,7 +12,8 @@ export const MAX_SOURCE_DELETIONS = 500;
  * All pairs succeed together or none does. A file leaves disk and quota once nothing
  * else refers to it.
  */
-export async function deleteSources(db: Db, root: string, ownerId: string, refs: SourceRef[]) {
+export async function deleteSources(db: Db, root: string, ownerId: string, requested: SourceRef[]) {
+  const refs = [...new Map(requested.map(ref => [ref.itemId + "\n" + ref.sourceId, ref])).values()];
   invariant(refs.length > 0 && refs.length <= MAX_SOURCE_DELETIONS, 400, "source_count",
     `Укажите от 1 до ${MAX_SOURCE_DELETIONS} источников`);
   const result = await db.$transaction(async (tx) => {

@@ -521,6 +521,15 @@ export class LibraryService {
             options.signal?.throwIfAborted();
             await validateAccess?.(tx);
             options.signal?.throwIfAborted();
+            // A parallel source deletion may have retired the reused file after the checks above.
+            await lockStorage(tx);
+            invariant(
+              await tx.source.findFirst({ where: { id: prior.id, ownerId, fileId: original.id }, select: { id: true } }) &&
+              await tx.mediaFile.findFirst({ where: { id: original.id, ownerId, path: original.path }, select: { id: true } }) &&
+              (media.browserCompatible || await tx.source.findFirst({
+                where: { itemId: prior.itemId, ownerId, provider: "local", status: "available" }, select: { id: true },
+              })),
+              409, "source_changed", "Источник изменился во время импорта. Повторите загрузку файла.");
             if (original.hasAudio !== media.hasAudio || !original.hintsVersion || !original.audioViewVersion || original.qualityVersion !== QUALITY_VERSION)
               await tx.mediaFile.update({ where: { id: original.id }, data: { hasAudio: media.hasAudio, ...media.playback,
                 ...qualityData(media.quality, original.originFileId) } });

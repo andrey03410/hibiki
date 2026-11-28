@@ -1,4 +1,5 @@
 import { lockStorage, discardReservation } from "./storage-writer";
+import { HttpError } from "./errors";
 import { ownerAccess, checkItems, moveReservedFile, reserve, release, meterStorage, type Access } from "./kaname";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream, constants } from "node:fs";
@@ -1266,6 +1267,9 @@ export async function applyArchive(
           let stored = await tx.mediaFile.findUnique({
             where: { ownerId_hash: { ownerId, hash: file.hash } },
           });
+          // The planned existing file was retired after the copy loop; its bytes may be gone.
+          if (!stored && plan.previousPath)
+            throw new HttpError(409, "file_changed", "Файл медиатеки удалён во время импорта. Повторите импорт.");
           if (!stored) {
             stored = await tx.mediaFile.create({
               data: {
