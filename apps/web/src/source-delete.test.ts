@@ -3,7 +3,7 @@ import type { SourceDto } from "@hibiki/contracts";
 import { deleteSourceBlock } from "./source-delete";
 
 const local = (id: string, extra: Partial<SourceDto> = {}): SourceDto =>
-  ({ id, provider: "local", status: "available", fileId: "f-" + id, ...extra });
+  ({ id, provider: "local", status: "available", ...extra });
 
 describe("deleteSourceBlock", () => {
   it("offers deletion of an extra local file", () => {
