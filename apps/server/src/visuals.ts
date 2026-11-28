@@ -24,6 +24,7 @@ import {
   startHeavyStorage,
 } from "./kaname";
 import { discardReservation, lockStorage, recoverWriters } from "./storage-writer";
+import { retireUnusedFiles } from "./file-retirement";
 
 type Tx = Prisma.TransactionClient;
 type Input = { expectedRevision: number; operationId?: string };
@@ -87,29 +88,7 @@ export async function cleanupPreviousVisual(tx: Tx, ownerId: string, old: ItemVi
     where: { id: old.visualTrackId, ownerId, assignments: { none: {} } },
   });
   if (track) await tx.visualTrack.delete({ where: { id: track.id } });
-  const ids = [track?.fileId, old.soundFileId].filter((id): id is string => !!id);
-  const files = await tx.mediaFile.findMany({
-    where: {
-      id: { in: ids },
-      ownerId,
-      sources: { none: {} },
-      visualTracks: { none: {} },
-      visualSounds: { none: {} },
-    },
-  });
-  for (const file of files) {
-    await tx.mediaFile.delete({ where: { id: file.id } });
-    await tx.kanameStorage.create({
-      data: {
-        id: randomUUID(),
-        ownerId,
-        bytes: file.bytes,
-        expiresAt: new Date(),
-        writer: "abandoned",
-        workPaths: JSON.stringify([file.path]),
-      },
-    });
-  }
+  await retireUnusedFiles(tx, ownerId, [track?.fileId, old.soundFileId]);
 }
 export async function detachForReplacement(tx: Tx, ownerId: string, itemId: string, revision?: number) {
   const old = await tx.itemVisual.findUnique({ where: { itemId } });

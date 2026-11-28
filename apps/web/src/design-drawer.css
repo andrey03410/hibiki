@@ -80,3 +80,8 @@
 @media (max-width: 700px) {
   .drawer-field-row { grid-template-columns: 1fr; gap: 6px; }
 }
+.source-delete { margin-top: 4px; }
+.source-delete-hint { margin: 4px 0 0; }
+.source-delete-confirm { display: grid; gap: 8px; margin-top: 6px; padding: 10px 12px; border-radius: var(--r-sm); border: 1px solid var(--line-2); font-size: 13px; }
+.source-delete-confirm p { margin: 0; }
+.source-delete-confirm > div { display: flex; gap: 8px; flex-wrap: wrap; }

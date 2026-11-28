@@ -6,6 +6,7 @@ import { join, relative, resolve, sep } from "node:path";
 import { videoStreams } from "./visual-media";
 import { visualFields, visualSelect } from "./visual-fields";
 import { cleanupPreviousVisual } from "./visuals";
+import { retireUnusedFiles } from "./file-retirement";
 import { playbackFields } from "./media-playback";
 import { QUALITY_VERSION, itemAudioQuality, parseStoredQuality, qualityData, withOrigin } from "./media-quality";
 import type { Db } from "./db";
@@ -520,6 +521,15 @@ export class LibraryService {
             options.signal?.throwIfAborted();
             await validateAccess?.(tx);
             options.signal?.throwIfAborted();
+            // A parallel source deletion may have retired the reused file after the checks above.
+            await lockStorage(tx);
+            invariant(
+              await tx.source.findFirst({ where: { id: prior.id, ownerId, fileId: original.id }, select: { id: true } }) &&
+              await tx.mediaFile.findFirst({ where: { id: original.id, ownerId, path: original.path }, select: { id: true } }) &&
+              (media.browserCompatible || await tx.source.findFirst({
+                where: { itemId: prior.itemId, ownerId, provider: "local", status: "available" }, select: { id: true },
+              })),
+              409, "source_changed", "Источник изменился во время импорта. Повторите загрузку файла.");
             if (original.hasAudio !== media.hasAudio || !original.hintsVersion || !original.audioViewVersion || original.qualityVersion !== QUALITY_VERSION)
               await tx.mediaFile.update({ where: { id: original.id }, data: { hasAudio: media.hasAudio, ...media.playback,
                 ...qualityData(media.quality, original.originFileId) } });
@@ -906,9 +916,13 @@ export class LibraryService {
           },
         });
       }
+      await lockStorage(tx);
       const oldVisual = await tx.itemVisual.findUnique({where:{itemId:id}});
+      const fileIds = (await tx.source.findMany({ where: { ownerId, itemId: id }, select: { fileId: true } })).map(source => source.fileId);
       await tx.item.delete({ where: { id } });
       await cleanupPreviousVisual(tx, ownerId, oldVisual);
+      // Files of the deleted item leave disk and quota unless another item uses them.
+      await retireUnusedFiles(tx, ownerId, fileIds);
       const settings = await tx.setting.findUnique({
         where: { userId: ownerId },
       });

@@ -30,6 +30,7 @@ import { browserOwner, registerNotes } from "./notes";
 import { registerClassification } from "./classification";
 import { registerLibraryPages, searchLibraryIds } from "./library-pages";
 import { registerReplacement } from "./replacement";
+import { deleteSources } from "./source-removal";
 import { registerHistory } from "./history";
 import { registerYoutubeSync } from "./youtube-sync";
 import { ShareService } from "./sharing";
@@ -279,6 +280,12 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
   app.delete("/api/items/:id", async (request) => {
     await library.deleteItem(request.user!.id, idOf(request));
     return { ok: true };
+  });
+  app.delete("/api/items/:id/sources/:sourceId", async (request) => {
+    const { id, sourceId } = z.object({ id: z.string().min(1).max(256), sourceId: z.string().min(1).max(256) })
+      .parse(request.params);
+    const result = await deleteSources(db, storageRoot, request.user!.id, [{ itemId: id, sourceId }]);
+    return { deleted: result.deleted, freedBytes: result.freedBytes, item: await library.getItem(request.user!.id, id) };
   });
   app.post("/api/items/import-local", async (request) => {
     requireHeavy(request.access);

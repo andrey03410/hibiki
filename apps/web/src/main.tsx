@@ -59,6 +59,7 @@ import {
 } from "lucide-react";
 import type {
   ItemDto,
+  SourceDto,
   LibraryDto,
   CompactLibraryOverviewDto,
   LibraryCardOverviewDto,
@@ -84,6 +85,7 @@ import { ruleDescription } from "./playlist-rules";
 import { LibraryPages, LibraryCardReader, fetchItems, searchBody, validateOverview } from "./library-pages";
 import { PlayerProvider, usePlayerCommands, usePlayerCard, useQueueEditable } from "./player.tsx";
 import { missingClassification } from "@hibiki/contracts/classification";
+import { deleteSourceBlock } from "./source-delete";
 import type { DirectoryVisit } from "./tag-directory";
 import { ActiveFilters, BrowseGrid, FacetBar, LibrarySearchBox, records, ResultsBar, SourceTabs, SourceTrail } from "./LibraryFilters";
 import { addTag, rowSource } from "./library-filters";
@@ -1270,6 +1272,48 @@ function FavoriteButton({ item, withLabel = false }: { item: ItemDto; withLabel?
     </button>
   );
 }
+/** Removes an extra local file of the recording; the server keeps the last playable sound and originals. */
+function DeleteSource({ item, source, refresh }: { item: ItemDto; source: SourceDto; refresh: () => Promise<void> }) {
+  const { notify } = useData();
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const blocked = deleteSourceBlock(item, source);
+  if (blocked === "hidden") return null;
+  const name = [source.quality?.audio?.label ?? source.quality?.container ?? "Локальный файл",
+    source.bytes ? formatMegabytes(source.bytes) : ""].filter(Boolean).join(" · ");
+  if (blocked) return <p className="drawer-hint source-delete-hint">{blocked}</p>;
+  if (!confirming) return (
+    <button type="button" className="button subtle compact danger-text source-delete" onClick={() => { setError(""); setConfirming(true); }}>
+      <Trash2 size={14} /> Удалить файл
+    </button>
+  );
+  return (
+    <div className="source-delete-confirm" role="group" aria-label="Подтверждение удаления файла">
+      <p>Удалить файл <strong>{name}</strong>? Запись, теги, плейлисты и история останутся. Восстановить файл нельзя.</p>
+      {error && <p className="small danger-text" role="alert">{error}</p>}
+      <div>
+        <Button className="danger" busy={busy} onClick={async () => {
+          setBusy(true);
+          setError("");
+          try {
+            const result = await api<{ freedBytes: number }>(
+              `/items/${encodeURIComponent(item.id)}/sources/${encodeURIComponent(source.id)}`, "DELETE");
+            notify(result.freedBytes ? `Файл удалён, освобождено ${formatMegabytes(result.freedBytes)}` : "Источник удалён");
+            await refresh();
+          } catch (e) {
+            setError((e as Error).message);
+            setBusy(false);
+          }
+        }}>Удалить</Button>
+        <Button className="subtle" disabled={busy} onClick={() => setConfirming(false)}>Отмена</Button>
+      </div>
+    </div>
+  );
+}
+function formatMegabytes(bytes: number) {
+  return `${(bytes / 1024 / 1024).toLocaleString("ru-RU", { maximumFractionDigits: 1 })} МБ`;
+}
 function itemPanels(item: ItemDto, refresh: () => Promise<void>, focusSource: boolean): DrawerPanels {
   const borrowedOnly = !!item.shared && item.sources.every(source => source.shared);
   return {
@@ -1294,6 +1338,7 @@ function itemPanels(item: ItemDto, refresh: () => Promise<void>, focusSource: bo
             {qualityRows(s.quality, s.bytes).map(row => <div key={row.label}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}
           </dl>}
           {!s.shared && <NoteEditor kind="source" id={s.id} />}
+          {!s.shared && <DeleteSource item={item} source={s} refresh={refresh} />}
         </div>
       ))}
       <React.Suspense fallback={<div role="status" className="loading-inline">Загружаем…</div>}>
