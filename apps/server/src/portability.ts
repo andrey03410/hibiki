@@ -4,7 +4,7 @@ import { ownerAccess, checkItems, moveReservedFile, reserve, release } from "./k
 import { crc32 } from "node:zlib";
 import { createInterface } from "node:readline";
 import type { ZipEntry } from "./export-zip";
-import { countMissing, missingReason, shareSources, type ExportOptions } from "./backup-options";
+import { countMissing, missingReason, portableItems, shareSources, type ExportOptions } from "./backup-options";
 import { normalizeYoutubePlaylistUrl } from "./youtube";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream, constants } from "node:fs";
@@ -411,12 +411,7 @@ type BuildOptions = {
 export async function buildExportPlan(db: Db, ownerId: string, storageRoot: string, options: BuildOptions) {
   options.signal?.throwIfAborted();
   const snapshot = await db.$transaction(async (tx) => ({
-    items: await tx.item.findMany({
-      where: { ownerId, ...(options.selection && { id: { in: options.selection } }) },
-      orderBy: { id: "asc" },
-      include: { sources: { where: { ownerId }, orderBy: { id: "asc" } }, tags: true,
-        sharedTrack: { select: { recipientItemId: true } }, visual: { include: { visualTrack: true } } },
-    }),
+    items: await portableItems(tx, ownerId, options.selection, options.signal),
     tags: options.mode === "share" ? [] : await tx.tag.findMany({ where: { ownerId } }),
     playlists: options.mode === "share" ? [] : await tx.playlist.findMany({ where: { ownerId } }),
     files: await tx.mediaFile.findMany({ where: { ownerId } }),
@@ -431,7 +426,7 @@ export async function buildExportPlan(db: Db, ownerId: string, storageRoot: stri
     history: options.includeHistorySummary
       ? await tx.listeningSummary.findMany({ where: { ownerId } })
       : [],
-  }));
+  }), { timeout: 30_000 });
   const history = new Map(
     snapshot.history.map(
       ({

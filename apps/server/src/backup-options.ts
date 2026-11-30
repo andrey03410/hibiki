@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { librarySearchSchema } from "@hibiki/contracts";
+import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import type { Db } from "./db";
 import { invariant } from "./errors";
@@ -7,6 +8,34 @@ import type { LibraryService } from "./library";
 import { searchLibraryIds } from "./library-pages";
 
 const id = z.string().min(1).max(200);
+const batchSize = 200;
+
+function portableRelations(ownerId: string) {
+  return {
+    sources: { where: { ownerId }, orderBy: { id: "asc" as const } },
+    tags: true, sharedTrack: { select: { recipientItemId: true } },
+    visual: { include: { visualTrack: true } },
+  } satisfies Prisma.ItemInclude;
+}
+
+export async function portableItems(
+  tx: Prisma.TransactionClient, ownerId: string, selection?: string[], signal?: AbortSignal,
+) {
+  type PortableItem = Prisma.ItemGetPayload<{ include: ReturnType<typeof portableRelations> }>;
+  const ids = selection ?? (await tx.item.findMany({
+    where: { ownerId }, orderBy: { id: "asc" }, select: { id: true },
+  })).map(item => item.id);
+  const items: PortableItem[] = [];
+  for (let start = 0; start < ids.length; start += batchSize) {
+    signal?.throwIfAborted();
+    items.push(...await tx.item.findMany({
+      where: { ownerId, id: { in: ids.slice(start, start + batchSize) } },
+      orderBy: { id: "asc" },
+      include: portableRelations(ownerId),
+    }));
+  }
+  return items;
+}
 
 export const exportInputFields = {
   mode: z.enum(["light", "full", "share"]).optional(),
@@ -70,8 +99,10 @@ export async function resolveExport(
       title ??= playlist.title.slice(0, 200);
     } else if (input.itemIds) {
       selection = [...new Set(input.itemIds)];
-      const count = await tx.item.count({ where: { ownerId, id: { in: selection } } });
-      invariant(count === selection.length, 404, "item_not_found", "Некоторые записи не найдены в вашей медиатеке");
+      const [result] = await tx.$queryRaw<Array<{ count: bigint }>>`
+        SELECT count(*) AS count FROM Item
+        WHERE ownerId = ${ownerId} AND id IN (SELECT value FROM json_each(${JSON.stringify(selection)}))`;
+      invariant(Number(result.count) === selection.length, 404, "item_not_found", "Некоторые записи не найдены в вашей медиатеке");
     } else {
       selection = await searchLibraryIds(tx, ownerId, input.filter!, library, input.filter!.timeZone, browser);
     }
@@ -112,11 +143,7 @@ async function estimateShare(db: Db, ownerId: string, selection: string[]) {
       where: { ownerId, NOT: { path: { startsWith: "missing/" } } },
       select: { id: true, path: true, originFileId: true, bytes: true },
     })).map(file => [file.id, file]));
-    const rows = await tx.item.findMany({
-      where: { ownerId, id: { in: selection } },
-      include: { sources: { where: { ownerId }, orderBy: { id: "asc" } },
-        visual: { include: { visualTrack: true } }, sharedTrack: { select: { recipientItemId: true } } },
-    });
+    const rows = await portableItems(tx, ownerId, selection);
     const included = new Set<string>();
     const skipped: MissingFile[] = [];
     for (const item of rows) {
