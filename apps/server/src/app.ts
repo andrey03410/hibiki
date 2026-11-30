@@ -131,7 +131,7 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
       },
     });
   });
-  app.addHook("onRequest", async (request) => {
+  app.addHook("onRequest", async (request, reply) => {
     const origin = request.headers.origin;
     if (
       origin &&
@@ -159,7 +159,10 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
       ? await auth.userByToken(header.slice(7))
       : await auth.userBySession(request.cookies.hibiki_session);
     if (request.user && kanameEnabled()) {
+      const started = performance.now();
       request.access = await ownerAccess(db, request.user.id);
+      if (request.headers.range || request.method === "HEAD")
+        reply.header("server-timing", `kaname;dur=${(performance.now() - started).toFixed(1)}`);
       const path = request.url.split("?")[0];
       const sharedStream = /^\/api\/(?:shared(?:-items|-playlists)?|items)\/.*\/(?:sources|sound|visual)\//.test(path);
       const libraryReading = /^\/api\/(library(?:\/(?:page|ids))?|items(?:\/[^/]+)?|playlists\/(?:preview|[^/]+\/(?:playback|resolve|detail|rows)))$/.test(path);

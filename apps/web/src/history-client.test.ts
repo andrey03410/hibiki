@@ -21,6 +21,24 @@ function fixture(enabled = true, hydrate = true) {
 }
 
 describe("listening attempt tracker", () => {
+  it("records startup and one stall between successive playback events", () => {
+    const { tracker, sent, tick } = fixture();
+    tracker.select(track);
+    tracker.waiting();
+    tick(0.45);
+    tracker.playing(0, 100);
+    expect(sent[0]).toMatchObject({ startMs: 450, stalls: 0, stallMs: 0 });
+    tick(10);
+    tracker.waiting();
+    tracker.paused();
+    tick(0.5);
+    tracker.waiting();
+    tick(1);
+    tracker.playing(10, 100);
+    tracker.finish("ended");
+    expect(sent.at(-1)).toMatchObject({ startMs: 450, stalls: 1, stallMs: 1500 });
+  });
+
   it("records actual start, not selection or an error before playback", () => {
     const { tracker, sent, tick } = fixture();
     tracker.select(track, "playlist", "advance");

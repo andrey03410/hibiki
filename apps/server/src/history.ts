@@ -3,6 +3,7 @@ import { Readable } from "node:stream";
 import type { ListeningAttempt, ListeningSummary, Prisma } from "@prisma/client";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
+import { playbackTimingShape } from "@hibiki/contracts";
 import type { Db } from "./db";
 import { invariant } from "./errors";
 
@@ -29,6 +30,7 @@ const attemptInput = z.object({
   duration: z.number().positive().max(7 * 86_400).optional(),
   maxPlaybackRate: z.number().min(0.0625).max(16).optional(),
   seeks: z.number().int().nonnegative().max(2_147_483_647),
+  ...playbackTimingShape,
 }).strict();
 
 const filterSchema = z.object({
@@ -158,6 +160,11 @@ async function recordAttempt(db: Db, ownerId: string, input: z.infer<typeof atte
     const duration = input.duration ?? (nominalDuration && nominalDuration > 0 ? nominalDuration : null);
     const listened = Math.max(previous?.listened ?? 0, Math.min(input.listened, elapsed));
     const seeks = Math.max(previous?.seeks ?? 0, input.seeks);
+    const timing = {
+      startMs: previous?.startMs ?? input.startMs ?? null,
+      stalls: Math.max(previous?.stalls ?? 0, input.stalls ?? 0),
+      stallMs: Math.max(previous?.stallMs ?? 0, Math.min(elapsedMs, input.stallMs ?? 0)),
+    };
     const covered = Math.min(input.covered, elapsed * (input.maxPlaybackRate ?? 1), duration ?? Infinity);
     let result: z.infer<typeof outcome> = "partial";
     if (reason === "playing") result = "active";
@@ -171,12 +178,12 @@ async function recordAttempt(db: Db, ownerId: string, input: z.infer<typeof atte
       id, ownerId, itemId, playlistId,
       itemTitle: previous?.itemTitle ?? item?.title ?? "",
       playlistTitle: previous?.playlistTitle ?? playlist?.title ?? null,
-      startedAt, endedAt, trigger, outcome: result, reason, listened, seeks,
+      startedAt, endedAt, trigger, outcome: result, reason, listened, seeks, ...timing,
     };
     const bytes = Buffer.byteLength(JSON.stringify(row));
     await tx.listeningAttempt.upsert({
       where: { id }, create: { ...row, bytes },
-      update: { endedAt, outcome: result, reason, listened, seeks, bytes },
+      update: { endedAt, outcome: result, reason, listened, seeks, ...timing, bytes },
     });
 
     const counters: Totals = { ...zero, listened: listened - (previous?.listened ?? 0), seeks: seeks - (previous?.seeks ?? 0) };
@@ -297,12 +304,12 @@ const csvLine = (fields: Parameters<typeof csvField>[0][]) => fields.map(csvFiel
 
 async function* attemptsCsv(db: Db, where: Prisma.ListeningAttemptWhereInput) {
   yield "\uFEFF" + csvLine(["id", "itemId", "itemTitle", "playlistId", "playlistTitle", "startedAt", "endedAt",
-    "trigger", "outcome", "reason", "listenedSeconds", "seeks"]);
+    "trigger", "outcome", "reason", "listenedSeconds", "seeks", "startMs", "stalls", "stallMs"]);
   let cursor: Cursor | undefined;
   for (;;) {
     const rows = await attemptBatch(db, where, batchSize, cursor);
     for (const a of rows) yield csvLine([a.id, a.itemId, a.itemTitle, a.playlistId,
-      a.playlistTitle, a.startedAt, a.endedAt, a.trigger, a.outcome, a.reason, a.listened, a.seeks]);
+      a.playlistTitle, a.startedAt, a.endedAt, a.trigger, a.outcome, a.reason, a.listened, a.seeks, a.startMs, a.stalls, a.stallMs]);
     if (rows.length < batchSize) break;
     cursor = position(rows[rows.length - 1]!);
   }

@@ -1,5 +1,13 @@
 import { z } from "zod";
 
+const playbackCounter = z.number().int().nonnegative().max(2_147_483_647);
+export const playbackTimingShape = {
+  startMs: playbackCounter.optional(),
+  stalls: playbackCounter.optional(),
+  stallMs: playbackCounter.optional(),
+};
+export type PlaybackTiming = { startMs?: number; stalls?: number; stallMs?: number };
+
 export const tagGroupSchema = z.enum(["source", "artist", "genre", "mood", "extra"]);
 export const performanceSchema = z.enum(["unknown", "ost", "vocal"]);
 export const voiceSchema = z.enum(["male", "female"]);

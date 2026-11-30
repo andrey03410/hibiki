@@ -238,6 +238,9 @@ model ListeningAttempt {
   reason String
   listened Float
   seeks Int
+  startMs Int?
+  stalls Int @default(0)
+  stallMs Int @default(0)
   bytes Int
   owner User @relation(fields: [ownerId], references: [id], onDelete: Cascade)
   @@index([ownerId, startedAt, id])

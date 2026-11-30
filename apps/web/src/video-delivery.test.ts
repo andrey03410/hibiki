@@ -129,6 +129,29 @@ describe("tab-owned video delivery", () => {
     void pending.catch(() => {});
   });
 
+  it("serves a bounded next-video window before the current file completes and keeps its token on promotion", async () => {
+    const server = origin({slow: true});
+    const delivery = new VideoDelivery(server.fetcher);
+    const next = file("/files/b");
+    delivery.configure("watch", 31, false);
+    delivery.select(file(), "current");
+    delivery.setNext(next, "next", true);
+    await until(() => !!delivery.response("next", "bytes=0-11"));
+    const first = delivery.response("next", "bytes=0-11")!;
+    expect(new Uint8Array(await first.arrayBuffer())).toEqual(movie.file.slice(0, 12));
+    expect(delivery.snapshot()?.complete).toBe(false);
+    const far = delivery.response("next", `bytes=${next.size - 8}-`)!.body!.getReader();
+    const pending = far.read();
+    await settle();
+    expect(server.fetcher.mock.calls.some(([url, init]) => url === next.url &&
+      new Headers(init.headers).get("Range")?.startsWith(`bytes=${next.size - 8}-`))).toBe(false);
+    delivery.select(next, "next");
+    expect((await pending).value).toEqual(movie.file.slice(-8));
+    await far.cancel();
+    expect(delivery.response("current", null)).toBeUndefined();
+    delivery.clear();
+  });
+
   it("prepares the next recording after the watched one and reuses it", async () => {
     const server = origin();
     const delivery = new VideoDelivery(server.fetcher);

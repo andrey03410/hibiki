@@ -75,6 +75,20 @@ function get(path: string, headers = ownerHeaders) {
 }
 
 describe("attempts", () => {
+  it("folds cumulative playback timing into the private journal and CSV", async () => {
+    const initial = { ...attempt({ reason: "playing", elapsed: 0, listened: 0, covered: 0 }),
+      startMs: 600, stalls: 0, stallMs: 0 };
+    expect((await post("/attempts", initial)).statusCode).toBe(200);
+    const final = { ...initial, reason: "ended", endedAt: new Date(start + 8000).toISOString(),
+      stalls: 2, stallMs: 1400 };
+    expect((await post("/attempts", final)).statusCode).toBe(200);
+    expect((await post("/attempts", initial)).statusCode).toBe(200);
+    expect((await get("/attempts")).json().attempts).toEqual([
+      expect.objectContaining({ startMs: 600, stalls: 2, stallMs: 1400 }),
+    ]);
+    expect((await get("/attempts.csv")).body).toContain("startMs");
+  });
+
   it("counts actual start immediately and folds reordered and duplicate snapshots into one final row", async () => {
     const initial = attempt({ reason: "playing", elapsed: 0, listened: 0, covered: 0 });
     expect((await post("/attempts", initial)).json()).toEqual({ recorded: true, historyChanged: true });
