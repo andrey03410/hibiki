@@ -142,6 +142,11 @@
   .ds-pop-foot .button { flex: none; }
   .lib-facet-pop[popover], .lib-more-pop[popover] { height: 80dvh !important; }
   .lib-quality-pop[popover], .lib-sort-pop[popover], .lib-more-filters[popover], .bulk-pop[popover] { height: auto !important; }
+  /* action lists in a sheet: flat rows like the row menu */
+  .playlist-actions-pop[popover] { padding: 4px 8px calc(10px + env(safe-area-inset-bottom)); }
+  .playlist-actions-pop > .button { justify-content: flex-start; gap: 14px; height: 50px; padding: 0 12px; border: 0; box-shadow: none; background: none; border-radius: 12px; font-size: 15px; font-weight: 400; }
+  .playlist-actions-pop > .button:active { background: var(--s2); }
+  .playlist-actions-pop > .button > svg { width: 19px; height: 19px; color: var(--text-3); }
 
   dialog.ds-drawer {
     inset: auto 0 0 0; width: 100%; max-width: 100%; height: calc(100dvh - env(safe-area-inset-top) - 10px); max-height: none;
@@ -346,6 +351,7 @@
     margin-inline: calc(-1 * var(--content-pad)); padding: 2px var(--content-pad); scroll-padding-inline: var(--content-pad);
   }
   .settings-nav > button { flex: none; min-height: 40px; white-space: nowrap; }
+  .settings-card .check-row { min-height: 40px; }
   .settings-card { padding: 16px; border-radius: 18px; }
   /* wide tables scroll inside their card instead of widening the page */
   .settings-shell > *, .settings-card, .history-journal, .history-table-scroll { min-width: 0; max-width: 100%; }

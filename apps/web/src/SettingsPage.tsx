@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router";
 import { Plus, Check, KeyRound, Copy, FolderOpen, HardDrive, Youtube, History, Link2, UserRound, Bot } from "lucide-react";
 import type { UserDto } from "@hibiki/contracts";
@@ -32,6 +32,14 @@ export default function SettingsPage({ user, kaname }: { user: UserDto; kaname: 
   ];
   const section = sections.some(item => item.id === params.get("section")) ? params.get("section")! : "storage";
   const show = (id: string) => section === id;
+  const nav = useRef<HTMLElement>(null);
+  // On the phone the sections are one scrolled row: keep the open one in view.
+  useEffect(() => {
+    const list = nav.current, active = list?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!list || !active || list.scrollWidth <= list.clientWidth) return;
+    const a = active.getBoundingClientRect(), l = list.getBoundingClientRect();
+    list.scrollLeft += a.left + a.width / 2 - (l.left + l.width / 2);
+  }, [section]);
   async function loadTokens() {
     try {
       const data = await api("/tokens");
@@ -62,7 +70,7 @@ export default function SettingsPage({ user, kaname }: { user: UserDto; kaname: 
         <p>Хранилище, ссылки, агент и перенос медиатеки.</p>
       </header>
       <div className="settings-shell">
-      <nav className="settings-nav" aria-label="Разделы настроек">
+      <nav ref={nav} className="settings-nav" aria-label="Разделы настроек">
         {sections.map(item => <button key={item.id} type="button" aria-current={show(item.id) ? "page" : undefined}
           onClick={() => setParams(item.id === "storage" ? {} : { section: item.id }, { replace: true })}>{item.icon}{item.label}</button>)}
       </nav>

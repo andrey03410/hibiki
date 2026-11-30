@@ -66,6 +66,7 @@ const audit = `(() => {
   const visible = e => { const b = e.getBoundingClientRect(); const s = getComputedStyle(e); return b.width > 0 && b.height > 0 && s.visibility !== 'hidden' && s.opacity !== '0' && b.bottom > 0 && b.top < innerHeight; };
   const small = [...document.querySelectorAll('button, a[href], summary, input[type=checkbox], select, [role=button]')].filter(visible)
     .filter(e => !e.matches('.item-title, .entry-artist')) // stretched over the row text area (P06)
+    .map(e => e.matches('input[type=checkbox]') && e.closest('label') || e) // a checkbox is tapped through its label
     .filter(e => { const b = e.getBoundingClientRect(); return b.width < 40 || b.height < 40; })
     .slice(0, 40).map(e => (e.getAttribute('aria-label') || e.textContent || e.className).toString().trim().slice(0, 28) + ' ' + Math.round(e.getBoundingClientRect().width) + 'x' + Math.round(e.getBoundingClientRect().height));
   const fonts = [...document.querySelectorAll('input:not([type=checkbox]):not([type=range]):not([type=radio]), textarea, select')].filter(visible)
