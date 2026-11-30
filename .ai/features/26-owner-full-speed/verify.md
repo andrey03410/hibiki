@@ -8,6 +8,8 @@
 | Сборка | `npm run build` | ок |
 | Типы | `npx tsc --noEmit` | ок |
 
+Тройка повторена в Codex на Node 22.23.2 перед вливанием.
+
 ## Живые проверки
 
 - Маршрутный тест `streams media at full speed only to the site owner` (`kaname.test.ts`):
