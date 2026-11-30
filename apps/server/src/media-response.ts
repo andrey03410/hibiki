@@ -3,6 +3,7 @@ import { Readable } from "node:stream";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { mediaRangeStream } from "./media-pacing";
 import { invariant } from "./errors";
+import { fullSpeedMedia } from "./kaname";
 import { readOnlyMediaFlags } from "./media-playback";
 import { buildAudioView, buildVideoView, readAudioRange, type AudioView } from "./mp4-audio";
 
@@ -76,7 +77,7 @@ export async function sendMediaFile(request: FastifyRequest, reply: FastifyReply
       : handle.createReadStream(range);
     if (view) stream.once("close", () => { void handle.close().catch(() => {}); });
     streaming = true;
-    return reply.send(mediaRangeStream(stream, mime, request.headers));
+    return reply.send(fullSpeedMedia(request.access) ? stream : mediaRangeStream(stream, mime, request.headers));
   } finally {
     if (!streaming) await handle.close();
   }
