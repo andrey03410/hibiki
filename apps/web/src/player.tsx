@@ -32,11 +32,13 @@ import {
   ArrowDown,
   ArrowUp,
   GripVertical,
+  ChevronDown,
 } from "lucide-react";
 import { moveQueueItem, removeUpcomingItem, undoQueueRemoval, type QueueRemoval } from "@hibiki/core";
 import type { ItemDto, PlaybackMode, PlaylistDto, SourceDto } from "@hibiki/contracts";
 import { api, formatDuration, mediaWord } from "./api.ts";
 import { ItemArtwork, artworkUrl } from "./ItemArtwork.tsx";
+import { sessionMetadata, sessionPosition } from "./media-session.ts";
 import { ambientColor, applyAmbient } from "./design/ambient";
 import { TagChip } from "./design/primitives";
 import { fetchItems } from "./library-pages";
@@ -1644,11 +1646,7 @@ export function PlayerProvider({
   useEffect(() => {
     const mediaSession = navigator.mediaSession;
     if (!mediaSession || !current) return;
-    mediaSession.metadata = new MediaMetadata({
-      title: current.title,
-      artist: "Hibiki",
-      album: current.kind === "audio" ? "Аудио" : "Видео",
-    });
+    mediaSession.metadata = new MediaMetadata(sessionMetadata(current));
     mediaSession.setActionHandler("play", () => { if (!playingRef.current) toggle(); });
     mediaSession.setActionHandler("pause", () => { if (playingRef.current) toggle(); });
     mediaSession.setActionHandler("nexttrack", () => next());
@@ -1656,6 +1654,13 @@ export function PlayerProvider({
       if (live.current.position > 3) seek(0);
       else next(-1);
     });
+    // `seekto` gives the lock screen a draggable bar. `seekbackward`/`seekforward` are left
+    // out on purpose: iOS would replace the previous/next track buttons with ±10 s.
+    try {
+      mediaSession.setActionHandler("seekto", details => {
+        if (typeof details.seekTime === "number") seek(details.seekTime);
+      });
+    } catch { /* older browsers lack seekto */ }
     mediaSession.setActionHandler("stop", () => {
       finishAttempt("manual");
       playIntent(false);
@@ -1663,11 +1668,18 @@ export function PlayerProvider({
       selectAttempt(live.current, "manual");
     });
     return () => {
-      ["play", "pause", "nexttrack", "previoustrack", "stop"].forEach((a) =>
-        mediaSession.setActionHandler(a as MediaSessionAction, null),
-      );
+      ["play", "pause", "nexttrack", "previoustrack", "seekto", "stop"].forEach((a) => {
+        try { mediaSession.setActionHandler(a as MediaSessionAction, null); } catch { /* unsupported action */ }
+      });
     };
   }, [current?.id, sourceKey, duration, onPlayerScreen]);
+  useEffect(() => {
+    const mediaSession = navigator.mediaSession;
+    if (!mediaSession || !current) return;
+    mediaSession.playbackState = playing ? "playing" : "paused";
+    const state = sessionPosition(settings.position, duration || current.duration || 0);
+    try { if (state) mediaSession.setPositionState(state); } catch { /* position outside a stale duration */ }
+  }, [current?.id, playing, duration, settings.position]);
   function shuffleToggle() {
     if (libraryOrder.tail) return;
     patch(togglePlaybackShuffle(live.current));
@@ -1921,7 +1933,7 @@ export function PlayerProvider({
     </div>
   );
   const player = onPlayerScreen && (
-    <section className={`watch-player ${current ? "" : "is-empty"}`} aria-label="Плеер">
+    <section className={`watch-player ${current ? "" : "is-empty"}`} aria-label="Плеер" data-restoring={!current && settings.queue.length > 0 ? "" : undefined}>
       {queueRetryNotice}
       {!current ? (
         <div className="watch-welcome">
@@ -1935,6 +1947,8 @@ export function PlayerProvider({
       ) : (
         <>
           <header className="watch-heading">
+            <button type="button" className="icon-button m-player-close" aria-label="Свернуть плеер"
+              onClick={() => (window.history.state?.idx ?? 0) > 0 ? navigate(-1) : navigate("/")}><ChevronDown size={24} /></button>
             <h1>Плеер</h1>
           </header>
           <div className="watch-layout">
