@@ -2,7 +2,7 @@
 id: 26
 title: Полная скорость загрузки для владельца
 track: tech
-stage: brief
+stage: build
 branch: codex/26-owner-full-speed
 pr:
 started: 2026-11-30
@@ -16,9 +16,9 @@ merged:
 
 ## Стадии
 
-- [ ] Бриф — [brief.md](brief.md)
-- [ ] Техника — [tech.md](tech.md)
-- [ ] План — [plan.md](plan.md)
+- [x] Бриф — [brief.md](brief.md)
+- [x] Техника — [tech.md](tech.md)
+- [x] План — [plan.md](plan.md)
 - [ ] Реализация и QG — [verify.md](verify.md)
 - [ ] Проверка владельцем
 - [ ] Влито
