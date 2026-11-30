@@ -49,6 +49,10 @@ export async function ownerAccess(db: Db, ownerId: string) {
 export function canRunHeavy(access: Access | null) {
   return !access || (access.role === "overlord" && access.permissions.heavy && access.limits.storageBytes === null);
 }
+// The site owner chose to receive background media at link speed; everyone else stays paced.
+export function fullSpeedMedia(access: Access | null) {
+  return access?.role === "overlord";
+}
 export function requireHeavy(access: Access | null) {
   invariant(canRunHeavy(access), 403, "heavy_forbidden", "Скачивание и перекодирование доступны владельцу");
 }
