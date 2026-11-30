@@ -32,6 +32,7 @@ import {
   ArrowDown,
   ArrowUp,
   GripVertical,
+  ChevronDown,
 } from "lucide-react";
 import { moveQueueItem, removeUpcomingItem, undoQueueRemoval, type QueueRemoval } from "@hibiki/core";
 import type { ItemDto, PlaybackMode, PlaylistDto, SourceDto } from "@hibiki/contracts";
@@ -1935,6 +1936,8 @@ export function PlayerProvider({
       ) : (
         <>
           <header className="watch-heading">
+            <button type="button" className="icon-button m-player-close" aria-label="Свернуть плеер"
+              onClick={() => (window.history.state?.idx ?? 0) > 0 ? navigate(-1) : navigate("/")}><ChevronDown size={24} /></button>
             <h1>Плеер</h1>
           </header>
           <div className="watch-layout">

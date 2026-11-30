@@ -74,7 +74,10 @@ import type {
 import { api, ApiError, setWorkspaceOwner, formatDuration, humanDuration, mediaWord } from "./api.ts";
 import { ErrorBoundary, lazyView } from "./ErrorBoundary";
 import { ArtworkImage, ItemArtwork } from "./ItemArtwork.tsx";
-import { GenerativeCover, QualityBadge } from "./design/primitives";
+import { Drawer, GenerativeCover, QualityBadge } from "./design/primitives";
+import { useMobileLayout } from "./design/viewport";
+import { installSheets, leaveSheets } from "./design/sheet";
+import { useLongPress } from "./design/long-press";
 import { qualityRows, qualityTitle } from "./quality";
 import { useCoverTint } from "./design/ambient";
 import { PlaylistCard, PlaylistCover } from "./PlaylistCard";
@@ -112,6 +115,7 @@ import "./design-shell.css";
 import "./design-library.css";
 import "./design-drawer.css";
 import "./design-pages.css";
+import "./design-mobile.css";
 
 const ImportModal = lazyView(() => import("./ImportModal"));
 const JobsPage = lazyView(() => import("./JobsPage"));
@@ -591,6 +595,8 @@ function Workspace({
             </div>
             <ErrorBoundary label="Не удалось показать плеер.">{miniPlayer}</ErrorBoundary>
           </main>
+          <MobileTabBar user={user} activeJobs={activeJobs} refresh={refresh}
+            logout={() => logout().catch((e) => notify(e.message, true))} />
         </div>
         {importOpen && <ErrorBoundary label="Не удалось открыть добавление медиа."><React.Suspense fallback={<div className="loading-inline" role="status">Загружаем…</div>}>
           <ImportModal close={() => setImportOpen(false)} />
@@ -630,6 +636,47 @@ function Workspace({
     </DataContext.Provider>
     </NotesContext.Provider>
   );
+}
+/**
+ * Phone navigation (task 29, P02): four bottom tabs and the «Ещё» sheet with jobs,
+ * YouTube notices, settings and the account. Hidden by CSS on the desktop layout.
+ */
+function MobileTabBar({ user, activeJobs, refresh, logout }: {
+  user: UserDto; activeJobs: number; refresh: () => Promise<void>; logout: () => void;
+}) {
+  const [more, setMore] = useState(false);
+  const navigate = useNavigate();
+  const location = useLocation();
+  useEffect(() => { installSheets(); }, []);
+  useEffect(() => { setMore(false); }, [location.pathname]);
+  const go = (to: string) => (event: React.MouseEvent) => {
+    event.preventDefault();
+    leaveSheets(() => navigate(to));
+  };
+  const inMore = ["/jobs", "/settings", "/share-links", "/admin"].some(path => location.pathname.startsWith(path));
+  return <>
+    <nav className="m-tabbar" aria-label="Разделы">
+      <NavLink to="/" end><Library size={21} /><span>Медиатека</span></NavLink>
+      <NavLink to="/playlists"><ListMusic size={21} /><span>Плейлисты</span></NavLink>
+      <NavLink to="/tags"><Tags size={21} /><span>Теги</span></NavLink>
+      <button type="button" className={inMore ? "active" : ""} aria-haspopup="dialog" aria-expanded={more} onClick={() => setMore(true)}>
+        <MoreHorizontal size={21} /><span>Ещё</span>{activeJobs > 0 && <i className="m-tab-dot" aria-label={`Активных заданий: ${activeJobs}`} />}
+      </button>
+    </nav>
+    <Drawer open={more} onClose={() => setMore(false)} label="Ещё" className="m-sheet m-sheet-auto m-more">
+      <div className="m-grab" aria-hidden />
+      <div className="m-more-user">
+        <span className="avatar" aria-hidden>{user.login.slice(0, 1).toUpperCase()}</span>
+        <div><strong className="truncate">{user.login}</strong><small>Личный аккаунт</small></div>
+        <YoutubeSyncNotifications reload={refresh} />
+      </div>
+      <nav className="m-more-nav" aria-label="Ещё">
+        <a href="/jobs" onClick={go("/jobs")}><Download size={19} /><span>Задания</span>{activeJobs > 0 && <b className="job-count">{activeJobs}</b>}</a>
+        <a href="/settings" onClick={go("/settings")}><Settings2 size={19} /><span>Настройки</span></a>
+        <button type="button" className="danger-text" onClick={() => leaveSheets(logout)}><LogOut size={19} /><span>Выйти</span></button>
+      </nav>
+    </Drawer>
+  </>;
 }
 const FavoriteChangeContext = React.createContext<((id: string, favorite: boolean) => void) | undefined>(undefined);
 const LibraryPage = React.memo(function LibraryPage({ userId, search }: { userId: string; search: ReturnType<typeof useLibrarySearch> }) {
@@ -908,7 +955,7 @@ function ItemTable({
     if (selected) onSelected?.(checked ? [...selected, id] : selected.filter(other => other !== id));
   }
   const results = items.map((item, index) => <ItemRow key={item.id} item={item} index={index}
-    catalog={catalog} checked={selected && selectedIds.has(item.id)} onSelect={select} activateItem={activate}
+    catalog={catalog} checked={selected && selectedIds.has(item.id)} selecting={!!selected?.length} onSelect={select} activateItem={activate}
     inLibrary={inLibrary} last={index === (playlistOrder?.length ?? items.length) - 1} playlistId={playlistId}
     reasons={reasons} selectedTags={selectedTags} showMissing={showMissing} onTag={onTag} onPerformance={onPerformance}
     reorder={reorder} setEditTarget={openEdit} setShareTarget={setShareTarget} setRemove={setRemove} />);
@@ -1002,18 +1049,32 @@ function QueueActions({item, active, playlistId}: {item:ItemDto; active:boolean;
 
 type ItemRowProps = Pick<ItemTableProps, "selectedTags" | "showMissing" | "onPerformance" | "reorder" | "onTag" | "playlistId" | "reasons"> & {
   item: ItemDto; index: number; catalog: TagCatalog; checked?: boolean; last: boolean; inLibrary: boolean;
+  /** Some rows are selected: on the phone a tap toggles selection (task 29, P07). */
+  selecting?: boolean;
   onSelect: (id: string, checked: boolean) => void;
   activateItem: (item: ItemDto, index: number) => void;
   setEditTarget: (target: EditTarget) => void;
   setShareTarget: (target: ShareTarget) => void;
   setRemove: (item: ItemDto) => void;
 };
-const ItemRow = React.memo(function ItemRow({ item, index, catalog, checked, last, inLibrary, selectedTags, showMissing,
+const ItemRow = React.memo(function ItemRow({ item, index, catalog, checked, selecting, last, inLibrary, selectedTags, showMissing,
   reasons, reorder, onTag, onPerformance, onSelect, playlistId, activateItem, setEditTarget, setShareTarget, setRemove }: ItemRowProps) {
   const { notes } = useNotes();
   const { notify, refresh } = useData();
   const [copying, setCopying] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const mobile = useMobileLayout();
+  const selectable = mobile && inLibrary && checked !== undefined;
+  const { onClickCapture: afterLongPress, ...longPress } = useLongPress(() => onSelect(item.id, !checked), selectable);
+  const rowClickCapture = (event: React.MouseEvent) => {
+    afterLongPress?.(event);
+    if (event.defaultPrevented || !selectable || !selecting) return;
+    if (event.target instanceof Element && event.target.closest('input[type="checkbox"]')) return;
+    // In selection mode a tap anywhere on the row selects it instead of playing or opening.
+    event.preventDefault();
+    event.stopPropagation();
+    onSelect(item.id, !checked);
+  };
   async function job(kind: string, itemId: string, mode?: string) {
     try {
       await api("/jobs", "POST", { kind, input: { itemId, mode } });
@@ -1091,26 +1152,7 @@ const ItemRow = React.memo(function ItemRow({ item, index, catalog, checked, las
       onChange={event => onSelect(item.id, event.target.checked)}
     />
   );
-  const menu = (
-    <details onToggle={event => setMenuOpen(event.currentTarget.open)} className="row-menu" name={inLibrary ? "library-item-actions" : undefined}
-      onKeyDown={(event) => {
-        if (event.key !== "Escape" || !event.currentTarget.open) return;
-        event.currentTarget.open = false;
-        event.currentTarget.querySelector("summary")?.focus();
-      }}
-    >
-      <summary aria-label={`Действия с ${item.title}`}>
-        <MoreHorizontal size={19} />
-      </summary>
-      {menuOpen && <div className="dropdown" onClick={(event) => {
-        if (event.target instanceof Element && event.target.closest("button:not(:disabled), a")) {
-          const details = event.currentTarget.parentElement;
-          if (details instanceof HTMLDetailsElement) {
-            details.open = false;
-            details.querySelector("summary")?.focus();
-          }
-        }
-      }}>
+  const menuItems = <>
         <button onClick={() => setEditTarget({ id: item.id })}>
           <Pencil size={14} />
           Детали записи
@@ -1173,7 +1215,41 @@ const ItemRow = React.memo(function ItemRow({ item, index, catalog, checked, las
           <Trash2 size={14} />
           Удалить из медиатеки
         </button>
+  </>;
+  const menu = mobile ? <>
+    <button type="button" className="m-row-menu" aria-label={`Действия с ${item.title}`} aria-haspopup="dialog" onClick={() => setMenuOpen(true)}>
+      <MoreHorizontal size={20} />
+    </button>
+    <Drawer open={menuOpen} onClose={() => setMenuOpen(false)} label={`Действия с ${item.title}`} className="m-sheet m-sheet-auto row-menu-sheet">
+      <div className="m-grab" aria-hidden />
+      <div className="m-sheet-title"><strong>{item.title}</strong><small>{item.tags.filter(tag => !tag.archived && groupOf(tag) === "artist").map(tag => tag.name).join(", ") || (video ? "Видео" : "Аудио")}</small></div>
+      {menuOpen && <div className="dropdown" onClick={(event) => {
+        if (event.target instanceof Element && event.target.closest("button:not(:disabled):not(.favorite-button), a")) setMenuOpen(false);
+      }}>
+        <FavoriteButton item={item} withLabel />
+        {menuItems}
       </div>}
+    </Drawer>
+  </> : (
+    <details onToggle={event => setMenuOpen(event.currentTarget.open)} className="row-menu" name={inLibrary ? "library-item-actions" : undefined}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || !event.currentTarget.open) return;
+        event.currentTarget.open = false;
+        event.currentTarget.querySelector("summary")?.focus();
+      }}
+    >
+      <summary aria-label={`Действия с ${item.title}`}>
+        <MoreHorizontal size={19} />
+      </summary>
+      {menuOpen && <div className="dropdown" onClick={(event) => {
+        if (event.target instanceof Element && event.target.closest("button:not(:disabled), a")) {
+          const details = event.currentTarget.parentElement;
+          if (details instanceof HTMLDetailsElement) {
+            details.open = false;
+            details.querySelector("summary")?.focus();
+          }
+        }
+      }}>{menuItems}</div>}
     </details>
   );
 
@@ -1188,7 +1264,7 @@ const ItemRow = React.memo(function ItemRow({ item, index, catalog, checked, las
   const problem = playlistSoundError ?? (!available && item.shared?.available !== false ? "Нет рабочего источника" : undefined);
   return (
     <article className={`collection-entry ${active ? "current" : ""} ${available ? "" : "unavailable"} ${playing ? "playing" : ""}`}
-      key={item.id} aria-current={active || undefined}>
+      key={item.id} aria-current={active || undefined} {...longPress} onClickCapture={selectable ? rowClickCapture : undefined}>
       <div className="entry-select">{inLibrary ? selection : (
         <button className="icon-button playlist-track-play" type="button" disabled={!available || !!playlistSoundError} onClick={activate}
           aria-label={coverLabel} title={playlistSoundError ?? coverLabel}>
