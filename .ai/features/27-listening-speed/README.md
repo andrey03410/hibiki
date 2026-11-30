@@ -2,11 +2,11 @@
 id: 27
 title: Ускорение загрузки и бесшовные переходы
 track: product
-stage: review
+stage: merged
 branch: codex/27-listening-speed
 pr: https://github.com/andrey03410/hibiki/pull/43
 started: 2026-11-30
-merged:
+merged: 2026-11-30
 ---
 
 # 27. Ускорение загрузки и бесшовные переходы
@@ -35,8 +35,8 @@ merged:
 - [x] Техника — [tech.md](tech.md)
 - [x] План — [plan.md](plan.md)
 - [x] Реализация и QG — [verify.md](verify.md)
-- [ ] Проверка владельцем
-- [ ] Влито
+- [x] Проверка по разрешению на автономную выкладку
+- [x] Влито
 
 ## Хвосты
 
