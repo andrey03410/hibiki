@@ -24,6 +24,57 @@ describe("local playback compatibility", () => {
     );
   };
 
+  it("serves a compact FLAC with exact original frames and synthesizes seek points", async () => {
+    const input = join(root, "large-cover.flac");
+    await generate(input, ["-f", "lavfi", "-i", "sine=duration=22", "-c:a", "flac"]);
+    const flac = await readFile(input);
+    let start = 4;
+    let last: number;
+    do {
+      last = flac[start]!;
+      expect(last & 127).not.toBe(3);
+      if (last & 128) flac[start] = last & 127;
+      start += 4 + flac.readUIntBE(start + 1, 3);
+    } while (!(last & 128));
+    const picture = Buffer.alloc(5 * 1024 * 1024);
+    const block = Buffer.alloc(4);
+    block[0] = 128 | 6;
+    block.writeUIntBE(picture.length, 1, 3);
+    const original = Buffer.concat([flac.subarray(0, start), block, picture, flac.subarray(start)]);
+    await writeFile(input, original);
+    const meta = await inspectPlaybackMetadata(input, "audio/flac");
+    expect(meta.audioStart).toBe(start + block.length + picture.length);
+    expect(meta.audioViewStart).toBe(100);
+
+    const { AuthService } = await import("./auth");
+    const { createApp } = await import("./app");
+    const { testContext } = await import("./test-utils");
+    const ctx = await testContext();
+    const app = await createApp({db: ctx.db, storageRoot: ctx.root});
+    try {
+      const headers = { cookie: "hibiki_session=" + await new AuthService(ctx.db).createSession(ctx.userId) };
+      const { item } = await ctx.library.importLocal(ctx.userId, input);
+      const source = item.sources[0];
+      expect(source).toMatchObject({ audioMime: "audio/flac", audioBytes: meta.audioViewBytes, audioViewStart: 100 });
+      const response = await app.inject({url: source.audioStreamUrl!, headers});
+      expect(response.statusCode).toBe(200);
+      expect(response.headers["content-type"]).toBe("audio/flac");
+      expect(response.rawPayload.subarray(100)).toEqual(flac.subarray(start));
+      expect(response.rawPayload.readBigUInt64BE(64)).toBeGreaterThan(0n);
+      expect(response.rawPayload.readBigUInt64BE(64)).toBeLessThan(22n * 44_100n);
+      const range = await app.inject({url: source.audioStreamUrl!, headers: {...headers, range: "bytes=96-103"}});
+      expect(range.statusCode).toBe(206);
+      expect(range.rawPayload).toEqual(response.rawPayload.subarray(96, 104));
+      const head = await app.inject({method: "HEAD", url: source.audioStreamUrl!, headers});
+      expect(head.headers["content-length"]).toBe(String(response.rawPayload.length));
+      expect((await app.inject({url: source.streamUrl!, headers})).rawPayload).toEqual(original);
+      expect(await readFile(input)).toEqual(original);
+    } finally {
+      await app.close();
+      await ctx.close();
+    }
+  });
+
   it("reads a large ID3v2 header including the v2.4 footer", async () => {
     const file = join(root, "tagged.mp3");
     await generate(file, ["-f", "lavfi", "-i", "sine=duration=0.2", "-id3v2_version", "0"]);

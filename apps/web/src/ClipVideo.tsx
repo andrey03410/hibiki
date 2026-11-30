@@ -4,19 +4,22 @@ import { playbackMark } from "./playback-debug";
 
 // Silent picture that follows the leading sound clock. Sound never waits for it:
 // until the first frame the cover stays in place, and a seek keeps the last frame.
-export function ClipVideo({ url, fallbackUrl, poster, audio, running, onClick, loop = true, onFailure, onDirect }: {
-  url: string; fallbackUrl?: string; poster?: string; audio: RefObject<HTMLMediaElement | null>; running: boolean;
-  loop?: boolean; onFailure?: () => void;
+export function ClipVideo({ url, fallbackUrl, poster, audio, audioKey, running, onClick, loop = true, onFailure, onDirect, pending = false }: {
+  url: string; fallbackUrl?: string; poster?: string; audio: RefObject<HTMLMediaElement | null>; audioKey: string; running: boolean;
+  loop?: boolean; onFailure?: () => void; pending?: boolean;
   // The relayed bytes failed and the picture now reads the direct URL.
   onDirect?: () => void;
-  onClick: MouseEventHandler<HTMLVideoElement>;
+  onClick?: MouseEventHandler<HTMLVideoElement>;
 }) {
   const video = useRef<HTMLVideoElement>(null);
+  const mountedHidden = useRef(pending);
   const [state, setState] = useState<"loading" | "ready" | "error">("loading");
   const [slow, setSlow] = useState(false);
   const [retry, setRetry] = useState(0);
   const [direct, setDirect] = useState(false);
   const [posterFailed, setPosterFailed] = useState(false);
+  const pendingRef = useRef(pending);
+  pendingRef.current = pending;
   const notifyFailure = useRef(onFailure);
   notifyFailure.current = onFailure;
   const notifyDirect = useRef(onDirect);
@@ -31,13 +34,37 @@ export function ClipVideo({ url, fallbackUrl, poster, audio, running, onClick, l
     if (!element) return;
     // Start the original at the sound position instead of reading the file start first.
     // A looping clip's own position is unknown before its metadata arrives.
-    const start = loop ? 0 : audio.current?.currentTime ?? 0;
+    const start = loop || pendingRef.current ? 0 : audio.current?.currentTime ?? 0;
+    setState("loading");
+    setSlow(false);
     element.src = source + (start > .5 ? `#t=${start.toFixed(2)}` : "");
     playbackMark("video-attach", { relayed, at: start });
     // A detached, paused native video can keep its HTTP Range open.
     return () => { element.removeAttribute("src"); element.load(); };
   }, [source, retry]);
   useEffect(() => {
+    if (!pending) return;
+    const element = video.current;
+    if (!element) return;
+    function prepared() {
+      setState("ready");
+      playbackMark("video-next-frame");
+    }
+    function failed() {
+      if (relayed) setDirect(true);
+      else setState("error");
+    }
+    element.addEventListener("loadeddata", prepared);
+    element.addEventListener("error", failed);
+    if (element.readyState >= 2) prepared();
+    else if (element.error) failed();
+    return () => {
+      element.removeEventListener("loadeddata", prepared);
+      element.removeEventListener("error", failed);
+    };
+  }, [pending, source, retry]);
+  useEffect(() => {
+    if (pending) return;
     const picture = video.current, leader = audio.current;
     if (!picture || !leader) return;
     let active = true, blocked = false, presented = false;
@@ -115,14 +142,15 @@ export function ClipVideo({ url, fallbackUrl, poster, audio, running, onClick, l
       document.removeEventListener("visibilitychange", align);
       picture.pause();
     };
-  }, [audio, source, retry, loop]);
+  }, [audio, audioKey, source, retry, loop, pending]);
   useEffect(() => { syncNow.current?.(); }, [running]);
-  const ready = state === "ready";
+  const ready = !pending && state === "ready";
   return <>
-    {poster && !posterFailed && !ready && <img className="clip-poster" src={poster} alt="" onError={() => setPosterFailed(true)} />}
+    {!pending && poster && !posterFailed && !ready && <img className="clip-poster" src={poster} alt="" onError={() => setPosterFailed(true)} />}
     <video key={retry + source} ref={video} loop={loop} muted playsInline preload="auto"
-      className={"composition-clip" + (ready ? " shown" : "")} aria-label={loop ? "Видеоряд композиции" : "Исходное видео"} onClick={onClick} />
-    {(state === "error" || slow) && <div className="clip-status" role="status">
+      className={"composition-clip" + (ready ? " shown" : "") + (mountedHidden.current ? " preloaded" : "")}
+      aria-hidden={pending || undefined} aria-label={loop ? "Видеоряд композиции" : "Исходное видео"} onClick={onClick} />
+    {!pending && (state === "error" || slow) && <div className="clip-status" role="status">
       {state === "error" ? <>Видеоряд недоступен <button type="button" className="button subtle compact"
         onClick={() => { setDirect(false); setState("loading"); setSlow(false); setRetry(value => value + 1); }}>Повторить</button></> : "Загружаем видеоряд…"}
     </div>}

@@ -1,6 +1,7 @@
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { audioViewVersion, buildAudioView, readBytes, topLevelBoxes } from "./mp4-audio";
+import { flacViewVersion, inspectFlac } from "./flac-view";
 import { invariant } from "./errors";
 
 export const hintsVersion = 1;
@@ -21,9 +22,16 @@ export async function inspectPlaybackMetadata(path: string, mime: string, expect
     invariant(info.isFile() && info.size > 0 && (expectedBytes === undefined || BigInt(info.size) === expectedBytes),
       404, "file_changed", "Файл отсутствует или изменился");
     const result: PlaybackMetadata = {
-      hintsVersion, audioStart: 0, tailStart: null, audioViewStart: null, audioViewBytes: null, audioViewVersion,
+      hintsVersion, audioStart: 0, tailStart: null, audioViewStart: null, audioViewBytes: null, audioViewVersion: mime === "audio/flac" ? flacViewVersion : audioViewVersion,
     };
-    if (mime === "audio/mpeg" && info.size >= 10) {
+    if (mime === "audio/flac") {
+      const layout = await inspectFlac(handle, info.size);
+      if (layout) {
+        result.audioStart = layout.start;
+        result.audioViewStart = layout.headerBytes;
+        result.audioViewBytes = layout.headerBytes + info.size - layout.start;
+      }
+    } else if (mime === "audio/mpeg" && info.size >= 10) {
       const tag = await readBytes(handle, 0, 10);
       if (tag.toString("ascii", 0, 3) === "ID3" && [2, 3, 4].includes(tag[3]) &&
           tag.subarray(6).every(n => n < 128)) {
@@ -52,6 +60,7 @@ export async function inspectPlaybackMetadata(path: string, mime: string, expect
 }
 
 interface StoredPlayback {
+  mime: string;
   audioStart: bigint | null;
   tailStart: bigint | null;
   hintsVersion: number;
@@ -60,13 +69,16 @@ interface StoredPlayback {
   audioViewVersion: number;
 }
 export function playbackFields(file: StoredPlayback, streamUrl: string) {
+  const flac = file.mime === "audio/flac";
+  const supported = flac ? file.audioViewVersion === flacViewVersion
+    : file.audioViewVersion > 0 && file.audioViewVersion <= audioViewVersion;
   return {
     ...(file.hintsVersion === hintsVersion && file.audioStart !== null && {
       playbackHints: { audioStart: Number(file.audioStart), ...(file.tailStart !== null && { tailStart: Number(file.tailStart) }) },
     }),
     // The v1 AAC representation is byte-identical while the worker checks older files for Opus and FLAC.
-    ...(file.audioViewVersion > 0 && file.audioViewVersion <= audioViewVersion && file.audioViewBytes && {
-      audioStreamUrl: streamUrl + "/audio", audioMime: "audio/mp4",
+    ...(supported && file.audioViewBytes && {
+      audioStreamUrl: streamUrl + "/audio", audioMime: flac ? "audio/flac" : "audio/mp4",
       audioBytes: Number(file.audioViewBytes), audioViewStart: Number(file.audioViewStart),
     }),
   };

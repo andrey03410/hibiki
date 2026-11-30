@@ -562,6 +562,8 @@ input[type="range"].playback-seek:not(.mini-player-seek) {
   transition: opacity .15s ease-out;
 }
 .watch-media .composition-clip.shown { opacity: 1; }
+.watch-media .composition-clip.preloaded { transition: none; }
+.watch-media .composition-clip[aria-hidden="true"] { pointer-events: none; }
 .watch-media .clip-poster {
   position: absolute;
   inset: 0;
