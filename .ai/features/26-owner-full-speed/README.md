@@ -2,9 +2,9 @@
 id: 26
 title: Полная скорость загрузки для владельца
 track: tech
-stage: build
+stage: review
 branch: codex/26-owner-full-speed
-pr:
+pr: https://github.com/andrey03410/hibiki/pull/42
 started: 2026-11-30
 merged:
 ---
@@ -19,7 +19,7 @@ merged:
 - [x] Бриф — [brief.md](brief.md)
 - [x] Техника — [tech.md](tech.md)
 - [x] План — [plan.md](plan.md)
-- [ ] Реализация и QG — [verify.md](verify.md)
+- [x] Реализация и QG — [verify.md](verify.md)
 - [ ] Проверка владельцем
 - [ ] Влито
 
