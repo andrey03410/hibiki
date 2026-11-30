@@ -23,6 +23,68 @@ function origin() {
 }
 
 describe("tab-local audio delivery", () => {
+  it("keeps ten seconds of high-bitrate FLAC through the new relay limit", () => {
+    const source = { id: "s", provider: "local" as const, status: "available" as const,
+      streamUrl: "/files/id/audio", mime: "audio/flac", bytes: 200 * 1024 ** 2,
+      playbackHints: {audioStart: 400} };
+    expect(ownedAudioFile(source, 260)?.prefix).toBe(8_066_354);
+    expect(ownedAudioFile({...source, bytes: 256 * 1024 ** 2 + 1}, 260)).toBeUndefined();
+  });
+  it("prepares more than the startup prefix when the queue can use spare bandwidth", async () => {
+    const server = origin();
+    const delivery = new AudioDelivery(server.fetcher);
+    const next = { ...file("next"), duration: 120, audioStart: 0 };
+    delivery.select(file("current"), "current");
+    await delivery.start();
+    await delivery.prepare(next, true);
+    expect(server.ranges).toEqual(["bytes=0-99999", "bytes=0-249999"]);
+    delivery.select(next, "next");
+    await delivery.start();
+    expect(server.ranges).toEqual(["bytes=0-99999", "bytes=0-249999"]);
+    delivery.clear();
+  });
+  it("does not pace a known-duration fill before it has enough audio ahead", async () => {
+    const server = origin();
+    const transport = vi.fn(server.fetcher);
+    const delivery = new AudioDelivery(transport);
+    delivery.select({...file("song"), duration: 120}, "song");
+    await delivery.start();
+    await delivery.fill();
+    expect(new Headers(transport.mock.calls[1]![1].headers).has("X-Hibiki-Audio-Rate")).toBe(false);
+    delivery.clear();
+  });
+
+  it("switches a staged file to paced fill at 60 seconds and lifts pacing below 30", async () => {
+    const reads: {range: string; rate: string | null}[] = [];
+    const source = {...file("next"), duration: 120, audioStart: 0};
+    const delivery = new AudioDelivery(async (_url, init) => {
+      const headers = new Headers(init.headers);
+      const range = headers.get("Range")!;
+      reads.push({ range, rate: headers.get("X-Hibiki-Audio-Rate") });
+      const [, first, last] = /^bytes=(\d+)-(\d*)$/.exec(range)!;
+      const at = Number(first), end = last ? Number(last) + 1 : source.size;
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          if (reads.length === 2) controller.enqueue(bytes.slice(at, 700_000));
+          else if (reads.length !== 3) { controller.enqueue(bytes.slice(at, end)); controller.close(); }
+        },
+      });
+      return new Response(body, { status: 206, headers: { "Content-Range": `bytes ${at}-${end - 1}/${source.size}` } });
+    });
+    await delivery.prepare(source);
+    delivery.select(source, "next");
+    const filling = delivery.fill();
+    await vi.waitFor(() => expect(reads).toHaveLength(3));
+    expect(reads).toEqual([
+      { range: "bytes=0-249999", rate: "131072" },
+      { range: "bytes=250000-", rate: null },
+      { range: "bytes=700000-", rate: "65536" },
+    ]);
+    delivery.follow(50);
+    await filling;
+    expect(reads.at(-1)).toEqual({ range: "bytes=700000-", rate: null });
+    delivery.clear();
+  });
   it("reuses a prepared prefix, fills holes through EOF once and serves an offline suffix", async () => {
     const server = origin();
     const delivery = new AudioDelivery(server.fetcher);
@@ -284,7 +346,7 @@ describe("tab-local audio delivery", () => {
     expect(reads.reduce((total, [a,b]) => total + b - a + 1, 0)).toBeLessThanOrEqual(limit);
     delivery.clear();
   });
-  it("budgets header plus ten seconds within 2 MiB and accepts local audio through 128 MiB", () => {
+  it("budgets header plus ten seconds within 2 MiB for audio with a container index", () => {
     const own = { id: "s", provider: "local" as const, status: "available" as const,
       streamUrl: "/files/id", mime: "audio/mpeg", bytes: 1_000_000 };
     expect(ownedAudioFile({ ...own, playbackHints: {audioStart: 200_000} }, 40)?.prefix).toBe(400_000);

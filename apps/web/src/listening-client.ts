@@ -158,10 +158,10 @@ export function createListeningTracker(
     current.stalledAt = undefined;
   }
   const controls = {
-    waiting() {
+    waiting(networkStall = true) {
       if (!selected || preference?.enabled === false) return;
       if (!current) requestedAt ??= now();
-      else if (current.stalledAt === undefined) {
+      else if (networkStall && current.stalledAt === undefined) {
         current.stalledAt = now();
         current.stalls++;
       }

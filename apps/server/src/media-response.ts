@@ -70,6 +70,8 @@ export async function sendMediaFile(request: FastifyRequest, reply: FastifyReply
     const range = request.headers.range ? byteRange(request.headers.range, size) : undefined;
     const mime = typeof audio === "number" ? "video/mp4" : view && file.mime === "video/mp4" ? "audio/mp4" : file.mime;
     reply.type(mime).header("accept-ranges", "bytes");
+    const unpaced = fullSpeedMedia(request.access);
+    if (unpaced) reply.header("x-hibiki-media-unpaced", "1");
     if (range === null) return reply.code(416).header("content-range", `bytes */${size}`).send();
     if (range) reply.code(206).header("content-range", `bytes ${range.start}-${range.end}/${size}`);
     reply.header("content-length", range ? range.end - range.start + 1 : size);
@@ -79,7 +81,7 @@ export async function sendMediaFile(request: FastifyRequest, reply: FastifyReply
       : handle.createReadStream(range);
     if (view) stream.once("close", () => { void handle.close().catch(() => {}); });
     streaming = true;
-    return reply.send(fullSpeedMedia(request.access) ? stream : mediaRangeStream(stream, mime, request.headers));
+    return reply.send(unpaced ? stream : mediaRangeStream(stream, mime, request.headers));
   } finally {
     if (!streaming) await handle.close();
   }

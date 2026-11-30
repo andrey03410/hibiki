@@ -102,7 +102,7 @@ export async function inspectFlac(file: FileHandle, size: number): Promise<FlacL
   const streamInfo = initial.subarray(8);
   const sampleRate = streamInfo.readUIntBE(10, 3) >>> 4;
   const sampleCount = (streamInfo[13]! & 15) * 2 ** 32 + streamInfo.readUInt32BE(14);
-  if (!sampleRate || !streamInfo.readUInt16BE(2)) return;
+  if (!sampleRate || !sampleCount || !streamInfo.readUInt16BE(2)) return;
   let start = initial.length;
   let last = !!(initial[4]! & 128);
   let channelMask: Buffer | undefined;

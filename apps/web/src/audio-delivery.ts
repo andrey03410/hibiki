@@ -1,7 +1,14 @@
 import type { SourceDto } from "@hibiki/contracts";
+import { mediaWatchdog } from "./media-watchdog";
+import { playbackMark } from "./playback-debug";
 
-const MAX_FILE = 128 * 1024 * 1024;
-const MAX_PREFIX = 2 * 1024 * 1024;
+const MiB = 1024 * 1024;
+const MAX_RETAINED = 128 * MiB;
+const MAX_FILE = 256 * MiB;
+const INDEX_BUDGET = 2 * MiB;
+const LARGE_FILE_TAIL_BUDGET = 16 * MiB;
+const FLAC_PREFIX_BUDGET = 8 * MiB;
+const NEXT_SECONDS = 25;
 const PAGE = 64 * 1024;
 const CHROME_PAGE = 32 * 1024;
 const WEBKIT_PAGE = 16 * 1024;
@@ -17,10 +24,11 @@ type Failure = "denied" | "unsupported" | "network";
 class AccessDenied extends Error {}
 class MissingAudioView extends Error {}
 
-function prefixBytes(size: number, audioStart: number, duration?: number | null, tailBytes = 0) {
+function prefixBytes(size: number, audioStart: number, duration?: number | null, tailBytes = 0,
+  budget = INDEX_BUDGET, seconds = 10) {
   const audio = duration && Number.isFinite(duration) && duration > 0
-    ? Math.ceil(10 * (size - audioStart) / duration) : 256 * 1024;
-  const limit = tailBytes < MAX_PREFIX ? MAX_PREFIX - tailBytes : MAX_PREFIX;
+    ? Math.ceil(seconds * (size - audioStart) / duration) : 256 * 1024;
+  const limit = tailBytes < INDEX_BUDGET && tailBytes ? INDEX_BUDGET - tailBytes : budget;
   return Math.min(size - tailBytes, limit, audioStart + audio);
 }
 
@@ -37,8 +45,10 @@ export function ownedAudioFile(source?: SourceDto, duration?: number | null): Au
     ? hint.audioStart : undefined;
   const tail = hint?.tailStart;
   const tailStart = tail && Number.isSafeInteger(tail) && tail > (audioStart ?? 0) && tail < size ? tail : undefined;
+  if (size > MAX_RETAINED && tailStart !== undefined && size - tailStart > LARGE_FILE_TAIL_BUDGET) return;
   return { url: path, size, mime: source.mime, duration, shared: source.shared,
-    audioStart, tailStart, prefix: prefixBytes(size, audioStart ?? 0, duration, tailStart ? size - tailStart : 0) };
+    audioStart, tailStart, prefix: prefixBytes(size, audioStart ?? 0, duration, tailStart ? size - tailStart : 0,
+      source.mime === "audio/flac" ? FLAC_PREFIX_BUDGET : INDEX_BUDGET) };
 }
 
 // Older library entries can lack hints until the worker has indexed their headers.
@@ -60,7 +70,9 @@ function metadataTail(prefix: Uint8Array, size: number) {
 }
 
 type Interval = [number, number]; // Half-open byte offsets.
-type Transfer = { cursor: number; end: number; controller: AbortController };
+type Transfer = {
+  cursor: number; end: number; controller: AbortController; rate?: number; bulk: boolean; checkTimeout?: () => void;
+};
 
 // Store pages only where bytes have arrived. A seek can leave holes without
 // reserving the entire track or discarding bytes already handed to the decoder.
@@ -78,6 +90,11 @@ class AudioBytes {
   private inspected = false;
   private priority: RequestPriority = "high";
   private bulkRate?: number;
+  private paced: boolean;
+  private unpaced = false;
+  private position = 0;
+  private staging = false;
+  private readonly startPrefix: number;
   private prefix: number;
   readonly decoderStart: number;
   private readonly preparedTagBytes: number;
@@ -94,17 +111,19 @@ class AudioBytes {
     // Feed the indexed MPEG frames directly and still retain the tag with the original.
     this.decoderStart = file.mime === "audio/mpeg" ? this.audioStart : 0;
     const payloadPrefix = this.decoderStart ? prefixBytes(file.size - this.decoderStart, 0, file.duration) : file.prefix;
-    this.preparedTagBytes = Math.min(this.decoderStart, MAX_PREFIX - payloadPrefix);
+    this.preparedTagBytes = Math.max(0, Math.min(this.decoderStart, INDEX_BUDGET - payloadPrefix));
     this.prefix = this.decoderStart + payloadPrefix;
     this.tail = file.tailStart === undefined ? undefined : this.alignedTail(file.tailStart);
     if (this.tail !== undefined) {
       const tailBytes = file.size - this.tail;
-      this.prefix = Math.min(this.prefix, this.tail, tailBytes < MAX_PREFIX ? MAX_PREFIX - tailBytes : MAX_PREFIX);
+      this.prefix = Math.min(this.prefix, this.tail, tailBytes < INDEX_BUDGET ? INDEX_BUDGET - tailBytes : INDEX_BUDGET);
     }
+    this.startPrefix = this.prefix;
+    this.paced = !file.duration;
     this.inspected = file.audioStart !== undefined;
   }
   private tailFits(start: number, prefix: number) {
-    return this.file.size - Math.max(prefix, start) <= MAX_PREFIX - prefix;
+    return this.file.size - Math.max(prefix, start) <= INDEX_BUDGET - prefix;
   }
   private alignedTail(offset: number, prefix = 1) {
     // With indexed metadata the prefix can still shrink. A discovered index must
@@ -116,6 +135,54 @@ class AudioBytes {
   get complete() { return this.ranges[0]?.[0] === 0 && this.ranges[0][1] === this.file.size; }
   coverage(): AudioCoverage {
     return { size: this.file.size, audioStart: this.audioStart, ranges: this.ranges.slice(), complete: this.complete };
+  }
+  private get bytesPerSecond() {
+    return this.file.duration ? (this.file.size - this.audioStart) / this.file.duration : 0;
+  }
+  private get playheadByte() {
+    return Math.min(this.file.size, this.audioStart + Math.floor(this.position * this.bytesPerSecond));
+  }
+  bufferedAhead() {
+    const at = this.playheadByte;
+    const end = this.rangeAt(at)?.[1] ?? at;
+    return this.bytesPerSecond ? (end - at) / this.bytesPerSecond : 0;
+  }
+  private updatePacing() {
+    if (!this.bytesPerSecond || this.unpaced) return;
+    const ahead = this.bufferedAhead();
+    const paced = this.paced ? ahead >= 30 : ahead >= 60;
+    if (paced === this.paced) return;
+    this.paced = paced;
+    if (this.transfer?.bulk && this.transfer.cursor < this.transfer.end && !!this.transfer.rate !== paced)
+      this.transfer.controller.abort();
+  }
+  follow(position: number) {
+    if (!Number.isFinite(position)) return;
+    this.position = Math.max(0, position);
+    this.updatePacing();
+    this.schedule();
+  }
+  private evict() {
+    const limit = MAX_RETAINED / PAGE;
+    if (this.pages.size <= limit) return;
+    const anchor = this.playheadByte;
+    const protectedAt = [...this.demands.values(), this.transfer?.cursor ?? -PAGE];
+    const candidates = [...this.pages.keys()].filter(page => {
+      const at = page * PAGE;
+      return at >= this.prefix && (this.tail === undefined || at + PAGE <= this.tail) &&
+        !protectedAt.some(offset => offset >= at && offset < at + PAGE);
+    }).sort((a, b) => {
+      const ahead = (page: number) => Number(page * PAGE >= anchor);
+      return ahead(a) - ahead(b) || Math.abs(b * PAGE - anchor) - Math.abs(a * PAGE - anchor);
+    });
+    for (const page of candidates.slice(0, this.pages.size - limit)) {
+      const start = page * PAGE, end = start + PAGE;
+      this.pages.delete(page);
+      this.ranges = this.ranges.flatMap(([a, b]): Interval[] => {
+        if (end <= a || start >= b) return [[a, b]];
+        return [...(a < start ? [[a, start] as Interval] : []), ...(end < b ? [[end, b] as Interval] : [])];
+      });
+    }
   }
   private wake() {
     for (const resolve of this.waiters) resolve();
@@ -157,6 +224,8 @@ class AudioBytes {
       last++;
     }
     this.ranges.splice(index, last - index, [start, end]);
+    this.evict();
+    this.updatePacing();
     this.wake();
     this.onChange?.();
   }
@@ -184,7 +253,8 @@ class AudioBytes {
       }
     } else if (!this.tail && /^(audio|video)\/(mp4|x-m4a)/.test(this.file.mime)) {
       const tail = metadataTail(this.copy(0, this.prefix), this.file.size);
-      if (tail !== undefined) this.tail = this.alignedTail(tail, this.prefix);
+      if (tail !== undefined && (this.file.size <= MAX_RETAINED || this.file.size - tail <= LARGE_FILE_TAIL_BUDGET))
+        this.tail = this.alignedTail(tail, this.prefix);
     }
   }
   private wantTail() {
@@ -213,25 +283,35 @@ class AudioBytes {
       !this.rangeAt(at) && !(this.tailTransfer && at >= this.tailTransfer.cursor && at < size));
     const end = this.tailTransfer ? this.tail! : size;
     let gap: Interval | undefined;
-    let priority = this.priority;
+    let priority = demand === undefined ? this.priority : "high";
+    let bulk = false;
     if (demand !== undefined) {
       const limit = demand < this.decoderStart ? this.decoderStart : demand < this.prefix ? this.prefix : demand >= end ? size : end;
-      gap = this.gap(demand, limit);
+      gap = this.gap(demand, size > MAX_RETAINED ? Math.min(limit, demand + 8 * MiB) : limit);
     } else if (this.preparing || this.filling) {
       gap = this.gap(this.decoderStart, this.prefix);
       if (!gap) {
         priority = "low";
-        if (this.filling) gap = this.gap(this.decoderStart, end) ?? this.gap(0, this.decoderStart);
+        if (this.filling) {
+          const large = size > MAX_RETAINED;
+          const base = large ? Math.max(this.decoderStart, Math.floor(this.playheadByte / PAGE) * PAGE) : this.decoderStart;
+          const limit = large ? Math.min(end, base + Math.floor(MAX_RETAINED * .8)) : end;
+          gap = this.gap(base, limit) ?? this.gap(0, this.decoderStart);
+          bulk = !!gap;
+        }
         else if (this.preloadTag) gap = this.gap(0, this.preparedTagBytes);
       }
     }
     if (gap) {
       if (this.filling && gap[0] === this.prefix) priority = "low";
-      this.launch(gap, false, gap[0] >= this.prefix && gap[1] === size, priority);
+      this.launch(gap, false, gap[0] >= this.prefix && gap[1] === size, priority, bulk);
     }
   }
-  private launch([start, end]: Interval, tail: boolean, openEnded: boolean, priority = this.priority) {
-    const job = { cursor: start, end, controller: new AbortController() };
+  private launch([start, end]: Interval, tail: boolean, openEnded: boolean, priority = this.priority, bulk = false) {
+    const rate = this.unpaced ? undefined : this.staging && priority === "low"
+      ? Math.ceil(Math.max(128 * 1024, this.bytesPerSecond * 2))
+      : bulk && this.paced ? this.bulkRate ?? Math.ceil(Math.max(64 * 1024, this.bytesPerSecond * 2)) : undefined;
+    const job: Transfer = { cursor: start, end, controller: new AbortController(), rate, bulk };
     if (tail) this.tailTransfer = job;
     else this.transfer = job;
     void this.download(job, openEnded, priority).catch(error => {
@@ -249,18 +329,24 @@ class AudioBytes {
       stop.throwIfAborted();
       const timeout = new AbortController();
       const signal = AbortSignal.any([stop, timeout.signal]);
-      const expire = () => timeout.abort(new Error("Audio transfer stalled"));
-      let timer = setTimeout(expire, 10_000);
+      const watchdog = mediaWatchdog(() => [...this.demands.values()].some(at =>
+        at >= job.cursor && at < job.end && !this.rangeAt(at)), () => {
+        playbackMark("audio-transfer-stall", { at: job.cursor, attempt });
+        timeout.abort(new Error("Audio transfer stalled"));
+      });
+      job.checkTimeout = watchdog.check;
       try {
         const at = job.cursor;
         const started = performance.now();
-        const rate = this.filling && priority === "low" ? this.bulkRate : undefined;
+        const rate = job.rate;
+        playbackMark("audio-range-start", { at, end: job.end, rate, attempt });
         const response = await this.read(this.file.url, {
           headers: { Range: `bytes=${at}-${openEnded ? "" : job.end - 1}`,
             ...(rate && {"X-Hibiki-Audio-Rate": String(rate)}) },
           signal, cache: "no-store", priority,
         });
         const headersAt = performance.now();
+        if (response.headers.get("X-Hibiki-Media-Unpaced") === "1") this.unpaced = true;
         if ([401, 403, 404].includes(response.status)) {
           if (response.status === 404 && this.file.url.endsWith("/audio")) {
             const problem = await response.json().catch(() => null);
@@ -283,9 +369,9 @@ class AudioBytes {
             if (done && job.cursor === job.end) break;
             if (done || value.length > job.end - job.cursor) throw new Error("Incomplete audio range");
             if (!value.length) continue;
-            clearTimeout(timer);
-            timer = setTimeout(expire, 10_000);
+            watchdog.received();
             const from = job.cursor;
+            if (from === at) playbackMark("audio-first-byte", { at, ms: performance.now() - started });
             job.cursor += value.length;
             this.write(from, value);
           }
@@ -297,34 +383,49 @@ class AudioBytes {
           reader.releaseLock();
         }
         const received = job.cursor - at;
-        if (!rate && at === this.decoderStart && received > 0 && job.end <= this.prefix) {
+        if (!rate && (at === this.decoderStart || received >= 512 * 1024) && received > 0) {
           const ended = performance.now();
           // Account for an already buffered first packet on a fast response,
           // while discounting time spent waiting for an older stream's queue.
           const elapsed = Math.max(1, ended - headersAt, (ended - started) / 2);
-          const bytesPerSecond = this.file.duration ? (this.file.size - this.audioStart) / this.file.duration : 0;
-          this.bulkRate = Math.ceil(Math.max(64 * 1024, bytesPerSecond * 1.5, received * 800 / elapsed));
+          this.bulkRate = Math.ceil(Math.max(64 * 1024, this.bytesPerSecond * 2, received * 800 / elapsed));
         }
+        playbackMark("audio-range-ready", { at, received, bulkRate: this.bulkRate });
         return;
       } catch (error) {
         if (!stop.aborted && job.cursor === job.end) return;
         if (stop.aborted || error instanceof AccessDenied || error instanceof MissingAudioView || attempt >= 3) throw error;
-      } finally { clearTimeout(timer); }
+        playbackMark("audio-range-retry", { at: job.cursor, attempt });
+      } finally { watchdog.close(); job.checkTimeout = undefined; }
       await new Promise<void>(resolve => setTimeout(resolve, attempt * 200));
     }
   }
 
-  async prepare(priority: RequestPriority) {
+  async prepare(priority: RequestPriority, queue = false) {
     this.priority = priority;
+    this.staging = queue && !!this.bytesPerSecond && (this.file.mime !== "audio/mpeg" || this.inspected);
+    if (this.staging) {
+      const tailBytes = this.tail === undefined ? 0 : this.file.size - this.tail;
+      const budget = this.file.mime === "audio/flac" ? 24 * MiB : 8 * MiB;
+      this.prefix = Math.max(this.startPrefix, prefixBytes(this.file.size, this.audioStart, this.file.duration,
+        tailBytes, budget, NEXT_SECONDS));
+    }
     this.preloadTag = priority === "low" && this.decoderStart > 0;
     this.preparing = true;
     this.schedule();
     await this.until(() => { this.inspectHeader(); return this.readyPrefix(); });
   }
+  promote() {
+    this.staging = false;
+    this.preloadTag = false;
+    this.priority = "high";
+    if (!this.unpaced && this.transfer?.rate && !this.filling && this.transfer.cursor < this.transfer.end) this.transfer.controller.abort();
+    if (this.file.audioStart !== undefined) this.prefix = this.startPrefix;
+  }
   async fill() {
     this.filling = true;
     this.schedule();
-    await this.until(() => this.complete);
+    if (this.file.size <= MAX_RETAINED) await this.until(() => this.complete);
   }
   playing() { this.priority = "auto"; }
   async chunk(key: symbol, at: number, end: number) {
@@ -332,7 +433,11 @@ class AudioBytes {
       this.demands.delete(key);
       this.demands.set(key, at);
       const active = this.transfer;
-      if (active && active.cursor !== at && !(this.tailTransfer && at >= this.tailTransfer.cursor)) active.controller.abort();
+      const arriving = active && active.cursor <= at && at < active.end &&
+        (active.cursor === at || (!active.rate && at - active.cursor <= 512 * 1024));
+      if (active && !arriving && !(this.tailTransfer && at >= this.tailTransfer.cursor)) active.controller.abort();
+      active?.checkTimeout?.();
+      this.tailTransfer?.checkTimeout?.();
       this.schedule();
       await this.until(() => !this.demands.has(key) || !!this.rangeAt(at));
       if (!this.demands.has(key)) throw new Error("Range cancelled");
@@ -342,6 +447,8 @@ class AudioBytes {
   }
   release(key: symbol) {
     this.demands.delete(key);
+    this.transfer?.checkTimeout?.();
+    this.tailTransfer?.checkTimeout?.();
     this.wake();
     if (!this.demands.size && !this.filling && !this.preparing) this.transfer?.controller.abort();
   }
@@ -416,21 +523,25 @@ export class AudioDelivery {
     if (!file || file.shared || file.url === this.current?.bytes.file.url) return;
     return this.stage(file, false, true);
   }
-  prepare(file?: AudioFile) {
-    return this.stage(file, false);
+  prepare(file?: AudioFile, early = false) {
+    return this.stage(file, false, false, early);
   }
-  private async stage(file: AudioFile | undefined, speculative: boolean, selected = false) {
+  private async stage(file: AudioFile | undefined, speculative: boolean, selected = false, early = false) {
     if (speculative && this.current && !this.current.bytes.complete) return;
     this.speculative = speculative;
     if (file && this.next?.file.url === file.url && this.next.file.size === file.size) return;
     this.next?.close();
     this.next = undefined;
     this.prepared = false;
-    if (!file || (this.current && ((!selected && !this.current.bytes.complete) || file.url === this.current.bytes.file.url))) return;
+    if (!file || (this.current && ((!selected && !early && !this.current.bytes.complete) || file.url === this.current.bytes.file.url))) return;
     const next = this.next = new AudioBytes(file, this.read);
     try {
-      await next.prepare(selected ? "high" : "low");
-      if (this.next === next) this.prepared = true;
+      playbackMark("audio-prepare-start", { queue: !selected && !speculative });
+      await next.prepare(selected ? "high" : "low", !selected && !speculative);
+      if (this.next === next) {
+        this.prepared = true;
+        playbackMark("audio-prepare-ready");
+      }
     } catch { if (this.next === next) { next.close(); this.next = undefined; } }
   }
   select(file: AudioFile | undefined, token: string, onFailure?: (reason: Failure) => void) {
@@ -438,9 +549,12 @@ export class AudioDelivery {
     const previous = this.current?.bytes;
     const reuse = [this.next, previous].find(entry => entry?.file.url === file.url && entry.file.size === file.size);
     if (previous !== reuse) previous?.close();
+    const wasPrepared = !!reuse && this.next === reuse;
     if (this.next !== reuse) this.next?.close();
     this.next = undefined;
     const bytes = reuse ?? new AudioBytes(file, this.read);
+    playbackMark("audio-select", { prepared: wasPrepared });
+    if (wasPrepared) bytes.promote();
     bytes.resetAccess();
     this.current = { token, bytes, recheck: !!(file.shared || reuse?.complete) };
     bytes.onChange = () => {
@@ -497,6 +611,8 @@ export class AudioDelivery {
     if (current?.recheck) current.bytes.checkRetained();
     await current?.bytes.prepare("high");
   }
+  follow(position: number) { this.current?.bytes.follow(position); }
+  bufferedAhead() { return this.current?.bytes.bufferedAhead() ?? 0; }
   playing() { this.current?.bytes.playing(); }
   paused() { this.current?.bytes.resetAccess(); }
   async fill() { await this.current?.bytes.fill(); }
