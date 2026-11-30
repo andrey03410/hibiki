@@ -60,3 +60,30 @@ export async function testContext() {
     },
   };
 }
+
+
+// Materialize an HTTP export only in the isolated fixture, for old import-path tests.
+export async function downloadTestArchive(jobs: import("./jobs").JobsService, root: string, ownerId: string, id: string) {
+  const download = await jobs.exportDownload(ownerId, id, true);
+  if (!download.plan) return download.legacy;
+  const { pipeline } = await import("node:stream/promises");
+  const { createWriteStream } = await import("node:fs");
+  const destination = join(root, id + ".zip");
+  await pipeline(download.plan.stream(), createWriteStream(destination));
+  return destination;
+}
+
+
+// Build v1/v2 fixtures for compatibility tests. The server never persists an export ZIP.
+export async function exportLibrary(
+  db: ReturnType<typeof createDb>, ownerId: string, storageRoot: string, destination: string,
+  options: { includeFiles: boolean; includeNotes?: boolean; includeHistorySummary?: boolean },
+) {
+  const { buildExportPlan } = await import("./portability");
+  const { layoutZip } = await import("./export-zip");
+  const { pipeline } = await import("node:stream/promises");
+  const { createWriteStream } = await import("node:fs");
+  const { entries, createdAt, report } = await buildExportPlan(db, ownerId, storageRoot, options);
+  await pipeline(layoutZip(entries, createdAt).stream(), createWriteStream(destination));
+  return report;
+}

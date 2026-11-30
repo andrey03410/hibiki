@@ -1,9 +1,10 @@
+import { exportLibrary } from "./test-utils";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ItemDto } from "@hibiki/contracts";
 import { hydrateLibraryItems } from "./library";
-import { applyArchive, exportLibrary, inspectArchive } from "./portability";
+import { applyArchive, inspectArchive } from "./portability";
 import { testContext, wav } from "./test-utils";
 
 let ctx: Awaited<ReturnType<typeof testContext>>;

@@ -1,3 +1,4 @@
+import { exportLibrary } from "./test-utils";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readFile, readdir, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -6,7 +7,7 @@ import { promisify } from "node:util";
 import ffmpeg from "ffmpeg-static";
 import { testContext, wav } from "./test-utils";
 import { hashFile, inspectFile } from "./media";
-import { exportLibrary, inspectArchive } from "./portability";
+import { inspectArchive } from "./portability";
 
 describe("personal library", () => {
   let ctx: Awaited<ReturnType<typeof testContext>>;

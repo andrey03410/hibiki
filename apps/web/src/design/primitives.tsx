@@ -52,7 +52,7 @@ export function usePopover(placement: "start" | "end" = "start") {
   const anchorRef = useRef<HTMLElement | null>(null);
   const popRef = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
-  const closedAt = useRef(0);
+  const closedAt = useRef(-Infinity);
 
   const place = useCallback(() => {
     const anchor = anchorRef.current, pop = popRef.current;

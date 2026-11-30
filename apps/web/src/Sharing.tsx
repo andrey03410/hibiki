@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router";
-import { ArrowLeft, Check, Copy, FilePlus2, Headphones, Link2, LoaderCircle, Pause, Play, RefreshCw, Settings2, Trash2, X } from "lucide-react";
+import { ArrowLeft, Check, Copy, Download, FilePlus2, Headphones, Link2, LoaderCircle, Pause, Play, RefreshCw, Settings2, Trash2, X } from "lucide-react";
 import type { ItemDto, PlaybackMode, SavedSharedPlaylistDto, ShareKind, ShareLinkDto, SharedViewDto } from "@hibiki/contracts";
 import { api, formatDuration, mediaWord } from "./api";
 import { ItemArtwork } from "./ItemArtwork";
@@ -8,6 +8,7 @@ import { usePlayer } from "./player";
 import { playbackSources, soundUnavailableReason } from "./player-model";
 import { formatShareExpiry, isClosedShare, issueShare, orderedSharedItems, shareExpiry, shareLocalTime, shareStatusLabel, type ShareDuration } from "./sharing-model";
 import { useSharingRequest } from "./use-sharing-request";
+import { ShareExportModal } from "./TransferExport";
 import "./sharing.css";
 
 function ShareDialog({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
@@ -175,6 +176,7 @@ export function IssueShare({ kind, targetId, issued, close }: {
   const [link, setLink] = useState<ShareLinkDto>();
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(issued);
+  const [exporting, setExporting] = useState(false);
   useEffect(() => {
     let active = true;
     void attempt.then(
@@ -207,6 +209,7 @@ export function IssueShare({ kind, targetId, issued, close }: {
   async function patch(settings: LinkUpdate) {
     setLink(await updateShareLink(id!, settings));
   }
+  if (exporting) return <ShareExportModal selection={{ playlistId: targetId }} title={link?.title ?? ""} close={() => setExporting(false)} />;
   return (
     <ShareDialog title="Поделиться" close={close}>
       {link && <ShareLinkFields link={link} origin={location.origin} patch={patch} />}
@@ -218,6 +221,11 @@ export function IssueShare({ kind, targetId, issued, close }: {
           setAttempt(issueShare(kind, targetId));
         }}>Повторить</button>
       </>}
+      {kind === "playlist" && <div className="modal-actions">
+        <button type="button" className="button subtle" onClick={() => setExporting(true)}>
+          <Download size={16} />Скачать файлом
+        </button>
+      </div>}
     </ShareDialog>
   );
 }

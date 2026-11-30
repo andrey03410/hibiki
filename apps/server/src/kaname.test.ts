@@ -1,3 +1,4 @@
+import { exportLibrary } from "./test-utils";
 import { expect, it, vi } from "vitest";
 import { testContext } from "./test-utils";
 import { createApp } from "./app";
@@ -249,7 +250,7 @@ it("uploads an exact-limit WAV without consuming space for a second copy", async
 it("moves reserved extraction data at the exact ZIP plus media limit", async () => {
   const f = await fixture();
   try {
-    const { exportLibrary, inspectArchive, applyArchive } = await import("./portability");
+    const { inspectArchive, applyArchive } = await import("./portability");
     const data = wav();
     const original = path.join(f.root, "original.wav");
     await writeFile(original, data);

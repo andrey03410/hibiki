@@ -2,7 +2,7 @@
 id: 28
 title: Резервные копии и подборки для друзей
 track: product
-stage: build
+stage: review
 branch: codex/28-backup-share
 pr:
 started: 2026-11-30
@@ -23,7 +23,7 @@ merged:
 - [x] Продукт — [product.md](product.md) — подтверждён 30.11.2026
 - [x] Техника — [tech.md](tech.md) — подтверждена 30.11.2026
 - [x] План — [plan.md](plan.md)
-- [ ] Реализация и QG — [verify.md](verify.md)
+- [x] Реализация и QG — [verify.md](verify.md)
 - [ ] Проверка владельцем
 - [ ] Влито
 

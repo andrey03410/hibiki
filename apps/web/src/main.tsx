@@ -74,7 +74,7 @@ import type {
 import { api, ApiError, setWorkspaceOwner, formatDuration, humanDuration, mediaWord } from "./api.ts";
 import { ErrorBoundary, lazyView } from "./ErrorBoundary";
 import { ArtworkImage, ItemArtwork } from "./ItemArtwork.tsx";
-import { GenerativeCover, QualityBadge } from "./design/primitives";
+import { GenerativeCover, Popover, QualityBadge, usePopover } from "./design/primitives";
 import { qualityRows, qualityTitle } from "./quality";
 import { useCoverTint } from "./design/ambient";
 import { PlaylistCard, PlaylistCover } from "./PlaylistCard";
@@ -114,6 +114,7 @@ import "./design-drawer.css";
 import "./design-pages.css";
 
 const ImportModal = lazyView(() => import("./ImportModal"));
+const ShareExportModal = lazyView(() => import("./TransferExport").then(module => ({ default: module.ShareExportModal })));
 const JobsPage = lazyView(() => import("./JobsPage"));
 const SettingsPage = lazyView(() => import("./SettingsPage"));
 const KanameSettings = lazyView(() => import("./KanameSettings").then(m => ({default:m.KanameSettings})));
@@ -593,7 +594,7 @@ function Workspace({
           </main>
         </div>
         {importOpen && <ErrorBoundary label="Не удалось открыть добавление медиа."><React.Suspense fallback={<div className="loading-inline" role="status">Загружаем…</div>}>
-          <ImportModal close={() => setImportOpen(false)} />
+          <ImportModal userId={user.id} close={() => setImportOpen(false)} />
         </React.Suspense></ErrorBoundary>}{" "}
         {createOpen && (
           <PlaylistEditor
@@ -637,6 +638,7 @@ const LibraryPage = React.memo(function LibraryPage({ userId, search }: { userId
     player = usePlayerCommands();
   const [filters, setFilters] = search;
   const [selected, setSelected] = useState<string[]>([]);
+  const [shareSelection, setShareSelection] = useState<string[]>();
   const viewKey = `hibiki:library-view:${userId}`;
   const [view, setView] = useState<LibraryView>(() => {
     try {
@@ -775,6 +777,9 @@ const LibraryPage = React.memo(function LibraryPage({ userId, search }: { userId
             <strong>Выбрано: {selected.length}</strong>
             <BulkTagger ids={selected} catalog={catalog} onDone={() => {}} />
             <CreateSelectionPlaylist ids={selected} onSaved={() => setSelected([])} />
+            <Button className="subtle compact" onClick={() => setShareSelection([...selected])}>
+              <Download size={15} />Скачать для друзей
+            </Button>
             <button className="text-button" onClick={() => setSelected([])}>
               Снять выбор
             </button>
@@ -821,6 +826,9 @@ const LibraryPage = React.memo(function LibraryPage({ userId, search }: { userId
         )}
         </>}
       </section>
+      {shareSelection && <React.Suspense fallback={null}>
+        <ShareExportModal selection={{ itemIds: shareSelection }} title="Выбранные записи" close={() => setShareSelection(undefined)} />
+      </React.Suspense>}
     </div>
   );
 });
@@ -1573,10 +1581,12 @@ function PlaylistPage({ id, onBrowseTag }: { id: string; onBrowseTag: (id: strin
     [error, setError] = useState(""),
     [copy, setCopy] = useState(false),
     [share, setShare] = useState<Promise<ShareLinkDto>>(),
+    [shareExport, setShareExport] = useState(false),
     [remove, setRemove] = useState(false),
     [busy, setBusy] = useState(false),
     [loadingMore, setLoadingMore] = useState(false),
     [moreError, setMoreError] = useState("");
+  const actionsMenu = usePopover("end");
   const visibleRows = useRef(24);
   const sentinel = useRef<HTMLDivElement>(null);
   const moreRequest = useRef<AbortController | null>(null);
@@ -1777,13 +1787,18 @@ function PlaylistPage({ id, onBrowseTag }: { id: string; onBrowseTag: (id: strin
                 <Copy size={16} /> Сделать ручную копию
               </Button>
             )}
-            <button
-              className="icon-button"
-              aria-label="Удалить плейлист"
-              onClick={() => setRemove(true)}
-            >
-              <Trash2 size={18} />
+            <button type="button" className="icon-button" aria-label="Действия с плейлистом"
+              aria-expanded={actionsMenu.open} ref={element => { actionsMenu.anchorRef.current = element; }} onClick={actionsMenu.toggle}>
+              <MoreHorizontal size={19} />
             </button>
+            <Popover control={actionsMenu} label="Действия с плейлистом" className="playlist-actions-pop">
+              <Button type="button" className="subtle" onClick={() => { actionsMenu.hide(); setShareExport(true); }}>
+                <Download size={15} />Скачать для друзей
+              </Button>
+              <Button type="button" className="subtle" onClick={() => { actionsMenu.hide(); setRemove(true); }}>
+                <Trash2 size={15} />Удалить плейлист
+              </Button>
+            </Popover>
           </div>
         </div>
       </section>
@@ -1885,6 +1900,9 @@ function PlaylistPage({ id, onBrowseTag }: { id: string; onBrowseTag: (id: strin
           }}
         />
       )}
+      {shareExport && <React.Suspense fallback={null}>
+        <ShareExportModal selection={{ playlistId: playlist.id }} title={playlist.title} close={() => setShareExport(false)} />
+      </React.Suspense>}
       {share && <React.Suspense fallback={null}>
         <IssueShare key={playlist.id} kind="playlist" targetId={playlist.id} issued={share} close={() => setShare(undefined)} />
       </React.Suspense>}

@@ -447,6 +447,7 @@ export async function downloadYoutube(
   directory: string,
   signal?: AbortSignal,
   onProgress?: (value: number) => void,
+  maxBytes = 4 * 1024 ** 3,
 ): Promise<string> {
   if (!VIDEO_ID.test(externalId)) throw new Error("Некорректный ID YouTube");
   await mkdir(directory, { recursive: true });
@@ -457,7 +458,7 @@ export async function downloadYoutube(
     "--no-mtime",
     "--newline",
     "--max-filesize",
-    String(4 * 1024 * 1024 * 1024),
+    String(maxBytes),
     "--ffmpeg-location",
     String(ffmpegStatic),
     "--paths",
