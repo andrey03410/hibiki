@@ -77,7 +77,9 @@ function JobReport({ result }: { result: any }) {
       {typeof result.replacedBy === "string" && <p className="report-warning">
         Экспорт заменён. <a href={`#job-${result.replacedBy}`}>Открыть свежий экспорт</a>
       </p>}
-      {result.expired && <p className="report-warning">Срок скачивания истёк. Создайте новый архив в настройках.</p>}
+      {result.invalid
+        ? <p className="report-warning">План скачивания недоступен. Создайте новый архив в настройках.</p>
+        : result.expired && <p className="report-warning">Срок скачивания истёк. Создайте новый архив в настройках.</p>}
       {result.invalid && <p className="report-warning">Исходные файлы изменились. Создайте новый архив.</p>}
       {result.privateDataExcluded && <p className="report-warning">Личные заметки и аналитика пропущены. Доступ агента можно настроить в разделе «Перенос».</p>}
       {!!report.missingFiles?.length && (

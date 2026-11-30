@@ -30,11 +30,15 @@ describe("export plan storage", () => {
       const source = join(media, "original.mp4");
       await writeFile(source, "prefix-donor");
       const header = Buffer.from("mp4:");
+      const videoView = {
+        header, bytes: 9, slices: [{ virtual: 4, source: 7, length: 5 }],
+        duration: 1.25, identity: [Buffer.from("track identity")],
+      };
       const entries: ZipEntry[] = [
         inline("manifest.json", manifest),
         { name: "files/001 - Видео.mp4", size: 9, crc32: crc32("mp4:donor"), source: {
           path: source, bytes: 12,
-          view: { header, bytes: 9, slices: [{ virtual: 4, source: 7, length: 5 }] },
+          view: videoView,
         } },
       ];
       const expected = layoutZip(entries, createdAt);
