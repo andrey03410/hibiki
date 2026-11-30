@@ -1,5 +1,6 @@
 import type { SourceDto } from "@hibiki/contracts";
 import { parseVideoIndex, playableTimes, windowBytes, type TimeRanges2, type VideoIndex } from "./video-index";
+import { mediaWatchdog } from "./media-watchdog";
 import { playbackMark } from "./playback-debug";
 
 const MiB = 1024 * 1024;
@@ -16,7 +17,7 @@ export type VideoMode = "index" | "window" | "watch";
 export type VideoCoverage = { playable: TimeRanges2; complete: boolean; indexed: boolean };
 type Interval = [number, number];
 type Job = { start: number; end: number; kind: "index" | "demand" | "window" | "fill"; priority: RequestPriority; paced: boolean };
-type Transfer = Job & { cursor: number; controller: AbortController };
+type Transfer = Job & { cursor: number; controller: AbortController; checkTimeout?: () => void };
 class AccessDenied extends Error {}
 
 export function relayVideoFile(source?: SourceDto, duration?: number | null): VideoFile | undefined {
@@ -55,6 +56,8 @@ export class VideoBytes {
   private error?: Error;
   private parsing = false;
   private bulkRate?: number;
+  private paced = false;
+  private unpaced = false;
   private checkedAt = 0;
   private checking = false;
   index?: VideoIndex;
@@ -80,6 +83,7 @@ export class VideoBytes {
     this.mode = mode;
     this.position = Math.max(0, position);
     this.fillAllowed = fillAllowed;
+    this.updatePacing();
     if (changed) {
       this.targetPosition = this.position;
       this.retarget();
@@ -147,6 +151,7 @@ export class VideoBytes {
       i += count;
     }
     this.add(at, at + data.length);
+    this.updatePacing();
     if (this.stored > this.budget) this.evict();
     this.wake();
     this.onChange?.();
@@ -225,6 +230,16 @@ export class VideoBytes {
     if (this.mode === "index" || !this.index) return;
     return this.around(this.position, this.position + AROUND);
   }
+  private updatePacing() {
+    if (this.unpaced || this.background || !this.index || !this.fillAllowed || this.mode !== "watch") return;
+    const threshold = this.paced ? 30 : 60;
+    const ahead = this.around(this.position, this.position + threshold);
+    const paced = this.file.duration - this.position >= threshold && !!ahead && !this.gap(ahead[0], ahead[1]);
+    if (paced === this.paced) return;
+    this.paced = paced;
+    const active = this.transfer;
+    if (active?.kind === "fill" && active.cursor < active.end && active.paced !== paced) active.controller.abort();
+  }
   private nextJob(): Job | undefined {
     const size = this.file.size;
     const active = this.mode !== "index";
@@ -237,7 +252,7 @@ export class VideoBytes {
     const probeEnd = this.file.indexEnd + PROBE;
     const near = (at: number) => !!window && at >= window[0] && at < window[1];
     const demand = [...this.demands.values()].reverse().find(({ at }) =>
-      !this.rangeAt(at) && (at < probeEnd || near(at) || !headGap));
+      !this.rangeAt(at) && (at < probeEnd || near(at) || (!this.background && !headGap)));
     if (demand) {
       // The paced fill, not a decoder read, continues past the window.
       const limit = near(demand.at) ? window![1] : Math.min(size, demand.at < probeEnd ? probeEnd : demand.at + PROBE);
@@ -252,7 +267,7 @@ export class VideoBytes {
       const ahead = headGap;
       if (ahead) {
         // Load ahead in steps of the whole window, not a request per second of playback.
-        const reach = this.around(this.position, this.position + 2 * AROUND)?.[1] ?? head[1];
+        const reach = this.background ? head[1] : this.around(this.position, this.position + 2 * AROUND)?.[1] ?? head[1];
         return { start: ahead[0], end: this.gap(ahead[0], reach)![1], kind: "window", priority: "high", paced: false };
       }
       // The first media bytes a native decoder probes before it seeks, then the seconds behind.
@@ -264,7 +279,7 @@ export class VideoBytes {
       if (this.stored >= this.budget * .85) this.evict(this.budget * .75, true);
       if (this.stored >= this.budget * .85) return;
       const gap = this.gap(head[0], size) ?? (size <= this.budget * .85 ? this.gap(0, size) : undefined);
-      if (gap) return { start: gap[0], end: gap[1], kind: "fill", priority: "low", paced: !!this.bulkRate };
+      if (gap) return { start: gap[0], end: gap[1], kind: "fill", priority: "low", paced: this.paced && !this.unpaced };
     }
   }
   // A moved playhead or a stopped view can make the running request irrelevant.
@@ -301,11 +316,17 @@ export class VideoBytes {
       const resumedAt = job.cursor;
       const timeout = new AbortController();
       const signal = AbortSignal.any([stop, timeout.signal]);
-      const expire = () => timeout.abort(new Error("Video transfer stalled"));
-      let timer = setTimeout(expire, 10_000);
+      const watchdog = mediaWatchdog(() => [...this.demands.values()].some(({at}) =>
+        at >= job.cursor && at < job.end && !this.rangeAt(at)), () => {
+        playbackMark("video-transfer-stall", { at: job.cursor, attempt });
+        timeout.abort(new Error("Video transfer stalled"));
+      });
+      job.checkTimeout = watchdog.check;
       try {
         const at = job.cursor, started = performance.now();
-        const rate = job.paced ? this.bulkRate : undefined;
+        const rate = job.paced ? this.bulkRate ?? Math.ceil(Math.max(64 * 1024, this.file.size / this.file.duration * 2))
+          : this.background && job.kind === "window"
+          ? Math.ceil(Math.max(128 * 1024, this.file.size / this.file.duration * 2)) : undefined;
         const response = await this.read(this.file.url, {
           headers: { Range: `bytes=${at}-${openEnded ? "" : job.end - 1}`, ...(rate && { "X-Hibiki-Video-Rate": String(rate) }) },
           signal, cache: "no-store", priority: job.priority,
@@ -319,6 +340,7 @@ export class VideoBytes {
           throw new Error("Unexpected video range");
         }
         this.checkedAt = Date.now();
+        if (response.headers.get("X-Hibiki-Media-Unpaced") === "1") this.unpaced = true;
         const reader = response.body.getReader();
         const cancel = () => { void reader.cancel(signal.reason).catch(() => {}); };
         signal.addEventListener("abort", cancel, { once: true });
@@ -330,8 +352,7 @@ export class VideoBytes {
             if (done && job.cursor === job.end) break;
             if (done || value.length > job.end - job.cursor) throw new Error("Incomplete video range");
             if (!value.length) continue;
-            clearTimeout(timer);
-            timer = setTimeout(expire, 10_000);
+            watchdog.received();
             const from = job.cursor;
             job.cursor += value.length;
             this.write(from, value);
@@ -351,7 +372,7 @@ export class VideoBytes {
         if (!rate && received >= 512 * 1024) {
           const average = this.file.size / this.file.duration;
           const measured = received * 800 / Math.max(1, performance.now() - started);
-          this.bulkRate = Math.ceil(Math.max(64 * 1024, average * 1.5, measured));
+          this.bulkRate = Math.ceil(Math.max(64 * 1024, average * 2, measured));
         }
         return;
       } catch (error) {
@@ -360,7 +381,7 @@ export class VideoBytes {
         // A long fill can stall now and then. Only repeated failures without progress stop it.
         if (job.cursor > resumedAt) attempt = 0;
         else if (attempt >= 3) throw error;
-      } finally { clearTimeout(timer); }
+      } finally { watchdog.close(); job.checkTimeout = undefined; }
       await new Promise<void>(resolve => setTimeout(resolve, attempt * 200));
     }
   }
@@ -373,6 +394,7 @@ export class VideoBytes {
       const active = this.transfer;
       const arriving = active && active.cursor <= at && at < Math.min(active.end, active.cursor + 256 * 1024);
       if (active && !arriving && active.kind !== "index" && this.nextJob()?.start !== active.cursor) active.controller.abort();
+      active?.checkTimeout?.();
       this.schedule();
       await this.until(() => !this.demands.has(key) || !!this.rangeAt(at));
       if (!this.demands.has(key)) throw new Error("Range cancelled");
@@ -382,6 +404,7 @@ export class VideoBytes {
   }
   release(key: symbol) {
     if (!this.demands.delete(key)) return;
+    this.transfer?.checkTimeout?.();
     this.wake();
     const active = this.transfer;
     if (active?.kind === "demand" && !this.demands.size) active.controller.abort();
@@ -411,14 +434,14 @@ export class VideoBytes {
 
 export class VideoDelivery {
   private current?: { token: string; bytes: VideoBytes };
-  private next?: VideoBytes;
+  private next?: { token?: string; bytes: VideoBytes };
   private state?: VideoCoverage;
   private listeners = new Set<() => void>();
   private timer?: ReturnType<typeof setTimeout>;
   private mode: VideoMode = "index";
   private position = 0;
   private fillAllowed = false;
-  private nextFile?: VideoFile;
+  private nextFile?: { file: VideoFile; token?: string; early: boolean };
   constructor(private read: ReadFile = (url, init) => fetch(url, init)) {}
   snapshot = () => this.state;
   subscribe = (listener: () => void) => {
@@ -439,11 +462,12 @@ export class VideoDelivery {
       this.current.bytes.onFailure = onFailure;
       return;
     }
-    const reuse = file && this.next?.file.url === file.url && this.next.file.size === file.size && !this.next.failed ? this.next : undefined;
+    const staged = this.next?.bytes;
+    const reuse = file && staged?.file.url === file.url && staged.file.size === file.size && !staged.failed ? staged : undefined;
     this.current?.bytes.close();
-    if (!reuse) this.next?.close();
+    if (!reuse) staged?.close();
     this.next = undefined;
-    if (this.nextFile?.url === file?.url) this.nextFile = undefined;
+    if (this.nextFile?.file.url === file?.url) this.nextFile = undefined;
     if (!file) { this.current = undefined; this.publish(); return; }
     const bytes = reuse ?? new VideoBytes(file, this.read);
     this.current = { token, bytes };
@@ -462,31 +486,39 @@ export class VideoDelivery {
     this.position = position;
     this.fillAllowed = fillAllowed;
     this.current?.bytes.configure(mode, position, fillAllowed);
-    if (mode !== "watch" && this.next) { this.next.close(); this.next = undefined; }
+    if (mode !== "watch" && this.next) { this.next.bytes.close(); this.next = undefined; }
     this.prepareNext();
   }
   follow(position: number) {
     this.position = position;
     this.current?.bytes.configure(this.mode, position, this.fillAllowed);
   }
-  // The next recording's index and first seconds, once the current video is complete.
-  setNext(file: VideoFile | undefined) {
-    this.nextFile = file;
-    if (this.next && (!file || this.next.file.url !== file.url)) { this.next.close(); this.next = undefined; }
+  // Stage only the index and the first playable window.
+  setNext(file: VideoFile | undefined, token?: string, early = false) {
+    this.nextFile = file && { file, token, early };
+    if (this.next && (!file || this.next.bytes.file.url !== file.url || this.next.bytes.file.size !== file.size ||
+        this.next.token !== token)) {
+      this.next.bytes.close();
+      this.next = undefined;
+    }
     this.prepareNext();
   }
   private prepareNext() {
-    const file = this.nextFile;
-    if (!file || this.next || this.mode !== "watch" || !this.current?.bytes.complete || file.url === this.current.bytes.file.url) return;
-    const next = this.next = new VideoBytes(file, this.read);
-    next.background = true;
-    next.onFailure = () => { if (this.next === next) { next.close(); this.next = undefined; } };
-    next.configure("window", 0, false);
+    const candidate = this.nextFile;
+    if (!candidate || this.next || this.mode !== "watch" ||
+        (!candidate.early && !this.current?.bytes.complete) || candidate.file.url === this.current?.bytes.file.url) return;
+    const bytes = new VideoBytes(candidate.file, this.read);
+    this.next = { bytes, token: candidate.token };
+    bytes.background = true;
+    bytes.onFailure = () => { if (this.next?.bytes === bytes) { bytes.close(); this.next = undefined; } };
+    bytes.configure("window", 0, false);
   }
   response(token: string, range: string | null) {
-    const current = this.current;
-    if (!current || current.token !== token) return;
-    const size = current.bytes.file.size;
+    const entry = [this.current, this.next].find(entry => entry?.token === token);
+    if (!entry) return;
+    const bytes = entry.bytes;
+    const current = () => this.current?.bytes === bytes || this.next?.bytes === bytes;
+    const size = bytes.file.size;
     const bounds = rangeHeader(range, size);
     if (!bounds) return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${size}` } });
     const headers = new Headers({
@@ -497,13 +529,12 @@ export class VideoDelivery {
     let offset = bounds.start;
     const key = Symbol();
     let cancelled = false;
-    current.bytes.checkAccess();
-    const bytes = current.bytes;
+    bytes.checkAccess();
     const stream = new ReadableStream<Uint8Array>({
       pull: async controller => {
-        if (cancelled || this.current?.bytes !== bytes) throw new Error("Video changed");
+        if (cancelled || !current()) throw new Error("Video changed");
         const chunk = await bytes.chunk(key, offset, bounds.end);
-        if (cancelled || this.current?.bytes !== bytes) throw new Error("Video changed");
+        if (cancelled || !current()) throw new Error("Video changed");
         controller.enqueue(chunk);
         offset += chunk.length;
         if (offset > bounds.end) {
@@ -517,7 +548,7 @@ export class VideoDelivery {
   }
   clear() {
     this.current?.bytes.close();
-    this.next?.close();
+    this.next?.bytes.close();
     this.current = this.next = undefined;
     this.nextFile = undefined;
     this.publish();

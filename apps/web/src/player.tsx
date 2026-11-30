@@ -551,10 +551,18 @@ export function PlayerProvider({
   // The original video of a recording with sound is loaded by the tab as well.
   // Its native decoder reads the bytes through the same relay as the sound.
   const videoDelivery = useMemo(() => new VideoDelivery(), [userId]);
+  type QueuePicture = { itemId: string; url: string; loop: boolean; token?: string };
+  const [preparedPicture, setPreparedPicture] = useState<QueuePicture>();
+  const preparedPictureRef = useRef<QueuePicture>(undefined);
   const relayVideo = useMemo(() => presentationKind === "audio" && !current?.visual ? relayVideoFile(videoSource, current?.duration) : undefined,
     [presentationKind, current?.visual, videoSource?.streamUrl, videoSource?.shared, videoSource?.bytes, videoSource?.mime,
       videoSource?.playbackHints?.audioStart, videoSource?.playbackHints?.tailStart, current?.duration]);
-  const videoKey = useMemo(() => relayVideo ? crypto.randomUUID?.() : undefined,
+  const videoKey = useMemo(() => {
+    if (!relayVideo) return;
+    const prepared = preparedPictureRef.current;
+    return prepared?.itemId === current?.id && prepared?.url === relayVideo.url && prepared?.token
+      ? prepared.token : crypto.randomUUID?.();
+  },
     [videoDelivery, sourceKey, relayVideo?.url, relayVideo?.size]);
   const [directVideoKey, setDirectVideoKey] = useState<string>();
   // The sound prefix goes first on a slow link. The video index follows once sound plays.
@@ -565,7 +573,7 @@ export function PlayerProvider({
   const [videoIntent, setVideoIntent] = useState(false);
   useLayoutEffect(() => () => { delivery.clear(); videoDelivery.clear(); }, [delivery, videoDelivery]);
   useLayoutEffect(() => listenForAudioRanges(delivery, (token, range) => videoDelivery.response(token, range)),
-    [delivery, videoDelivery, audioToken]);
+    [delivery, videoDelivery]);
   useLayoutEffect(() => {
     videoDelivery.select(videoToken ? relayVideo : undefined, videoToken ?? "", () => {
       // The direct URL reports a revoked grant through the ordinary picture failure.
@@ -576,7 +584,8 @@ export function PlayerProvider({
   // Index only while listening, the key frame window on intent, the whole file when watched.
   const videoMode: VideoMode = onPlayerScreen && sceneAllowed ? "watch" : videoIntent ? "window" : "index";
   // The sound finishes loading first; then the watched video fills to the end.
-  const videoFill = !audioToken || !!coverage?.complete;
+  const videoFill = !audioToken || !!coverage?.complete ||
+    (!!file && file.size > 128 * 1024 ** 2 && delivery.bufferedAhead() >= 60);
   useEffect(() => {
     videoDelivery.configure(videoMode, native.current?.currentTime || live.current.position, videoFill);
   }, [videoDelivery, videoMode, videoFill, videoToken]);
@@ -670,37 +679,61 @@ export function PlayerProvider({
   const phase = useSyncExternalStore(feedback.subscribe, feedback.snapshot);
   useLayoutEffect(() => feedback.subscribe(() => {
     if (feedback.snapshot() === "waiting") {
-      history.waiting();
-      playbackMark("audio-wait", { position: native.current?.currentTime ?? live.current.position });
+      history.waiting(false);
+      playbackMark("audio-wait", { ahead: delivery.bufferedAhead() });
     } else if (feedback.snapshot() === "idle") history.endWait();
   }), [feedback, history, delivery]);
   useEffect(() => { if (phase === "playing" && videoKey) setArmedVideoKey(videoKey); }, [phase, videoKey]);
   useEffect(() => { if (phase === "playing") firstSound.current?.(); }, [phase, sourceKey]);
   const loadingLabel = feedback.label;
   const [buffer, setBuffer] = useState<{source: PlaybackFeedback; ranges: BufferedRanges}>();
-  const canPrepareNext = !!audioToken && playing && phase === "playing" && !!coverage?.complete;
+  const remaining = (duration || current?.duration || 0) - settings.position;
+  const nearEnd = remaining > 0 && remaining <= 60;
+  const ahead = delivery.bufferedAhead();
+  const hasSpareAudio = audioToken
+    ? !!coverage?.complete || ahead >= 60 || (nearEnd && ahead >= Math.min(remaining, 25))
+    : nearEnd;
+  const canPrepareNext = playing && phase === "playing" && hasSpareAudio;
+  const canPreparePicture = onPlayerScreen && playing && phase === "playing" && (nearEnd || videoCoverage?.complete) && videoFill;
   useEffect(() => {
     let active = true;
-    // Keep the prepared prefix across the brief ended → next selection.
+    function preparePicture(item?: ItemDto) {
+      const transport = item && playbackTransport(item, new Set());
+      const local = transport?.kind === "audio" && transport.video?.provider === "local" ? transport.video : undefined;
+      const url = item?.visual?.streamUrl ?? local?.streamUrl;
+      const loop = !!item?.visual;
+      const previous = preparedPictureRef.current;
+      if (item && url && previous?.itemId === item.id && previous.url === url) return;
+      const nextFile = !loop && relayReady && local?.streamUrl !== relayVideo?.url ? relayVideoFile(local, item?.duration) : undefined;
+      const token = nextFile ? crypto.randomUUID?.() : undefined;
+      const candidate = item && url ? { itemId: item.id, url, loop, token } : undefined;
+      videoDelivery.setNext(token ? nextFile : undefined, token, true);
+      preparedPictureRef.current = candidate;
+      setPreparedPicture(candidate);
+    }
+    // Keep the prepared bytes and frame across the brief ended → next selection.
     if (native.current?.ended && playingRef.current) return;
-    if (!audioRelayReady() || settings.repeat === "one") { void delivery.prepare(); return; }
-    if (!canPrepareNext) {
-      // A native seek can report waiting while every byte of this track is already in memory.
-      if (!playing || !coverage?.complete) delivery.suspendPreparation();
+    if (settings.repeat === "one") {
+      void delivery.prepare();
+      preparePicture();
       return;
     }
+    if (!onPlayerScreen) preparePicture();
+    if (!canPrepareNext) delivery.suspendPreparation();
+    if (!canPrepareNext && !canPreparePicture) return;
     void catalog.nextInQueue(queuePlaybackState, 1, true, failed.current, () => active, () => libraryOrder.tail)
       .then(target => {
-        if (!active || !target) return;
-        const id = target.state.queue[target.index];
+        if (!active) return;
+        const id = target?.state.queue[target.index];
         const item = id && id !== current?.id ? itemsById.get(id) : undefined;
+        if (canPreparePicture) preparePicture(item);
+        if (!canPrepareNext || !relayReady) return;
         const sound = item && playbackSources(item, "audio")[0];
-        const next = item && sound ? ownedAudioFile(sound, item.duration) : undefined;
-        videoDelivery.setNext(item && sound && !item.visual ? relayVideoFile(playableVideoSource(item), item.duration) : undefined);
-        return delivery.prepare(next);
+        void delivery.prepare(ownedAudioFile(sound, item?.duration), true);
       }).catch(() => { if (active) void delivery.prepare(); });
     return () => { active = false; };
-  }, [delivery, canPrepareNext, sourceKey, settings.queue, settings.queueIndex, onPlayerScreen, settings.repeat, revision]);
+  }, [delivery, videoDelivery, canPrepareNext, canPreparePicture, sourceKey, settings.queue, settings.queueIndex,
+    onPlayerScreen, settings.repeat, revision, relayReady]);
   const cancelledYoutubeStart = useRef(false);
   const clock = useMemo(() => ({
     read: () => native.current?.currentTime ?? feedback.position(),
@@ -744,6 +777,7 @@ export function PlayerProvider({
   }
   function confirmPosition(position: number, rate?: number) {
     feedback.sample(position, rate);
+    delivery.follow(position);
     if (!scrub.current && Number.isFinite(position) && position !== live.current.position)
       patch({ position });
   }
@@ -1217,6 +1251,7 @@ export function PlayerProvider({
   function nativeWaiting(event: SyntheticEvent<HTMLMediaElement>) {
     if (!currentNative(event.currentTarget) || !playingRef.current) return;
     feedback.wait();
+    if (event.type === "waiting" && !event.currentTarget.seeking && !scrub.current) history.waiting();
     const position = nativePosition.current.read(event.currentTarget);
     if (position !== undefined && nativeStarted.current.has(event.currentTarget)) confirmPosition(position, event.currentTarget.playbackRate);
     attempt.paused();
@@ -1774,6 +1809,13 @@ export function PlayerProvider({
   const companion = source && presentationKind === "audio" && !watchClip ? videoSource : undefined;
   const companionRelay = companion && videoToken && relayVideo?.url === companion.streamUrl
     ? `${companion.streamUrl}?hibiki-audio=${videoToken}` : undefined;
+  const pictureUrl = watchClip?.streamUrl ?? (companion?.provider === "local" ? companion.streamUrl : undefined);
+  const pictures: (QueuePicture & { pending: boolean })[] = [];
+  if (sceneAllowed && current && pictureUrl)
+    pictures.push({ itemId: current.id, url: pictureUrl, loop: !!watchClip,
+      token: companionRelay ? videoToken : undefined, pending: false });
+  if (preparedPicture && !pictures.some(picture => picture.itemId === preparedPicture.itemId && picture.url === preparedPicture.url))
+    pictures.push({ ...preparedPicture, pending: true });
   const companionYoutubeId = companion?.provider === "youtube" ? youtubeVideoId(companion) : undefined;
   const picturesExhausted = !companion && !!rejected?.size && presentationKind === "audio" && !watchClip;
   function recheckPictureGrant() {
@@ -1962,6 +2004,7 @@ export function PlayerProvider({
                       onBuffering={() => {
                         if (!currentMedia() || !playingRef.current || cancelledYoutubeStart.current) return;
                         feedback.wait();
+                        if (!scrub.current) history.waiting();
                         if (youtube.current) {
                           const [seconds, , rate] = youtubePlaybackReading(youtube.current);
                           confirmPosition(seconds, rate);
@@ -2005,13 +2048,7 @@ export function PlayerProvider({
                       <Youtube id={companionYoutubeId} playing={playing && phase === "playing"} volume={0} position={settings.position}
                         follow={native} engine={pictureYoutube} onError={failPicture} />
                     </div>
-                  ) : companion?.streamUrl ? (
-                    <ClipVideo key={JSON.stringify([relayKey ?? sourceKey, companion.id, companion.streamUrl])} url={companionRelay ?? companion.streamUrl}
-                      fallbackUrl={companion.streamUrl} poster={showArtwork ? artwork : undefined} loop={false}
-                      onDirect={() => { if (videoToken) setDirectVideoKey(videoToken); }}
-                      audio={native} running={playing} onFailure={failPicture}
-                      onClick={event => videoClick.click(event.detail, toggle, () => { void toggleFullscreen(); })} />
-                  ) : (
+                  ) : companion?.streamUrl ? null : (
                     <div className={`audio-scene art-${current.title.length % 6}`}
                       onClick={event => videoClick.click(event.detail, toggle, () => { void toggleFullscreen(); })}>
                       {showArtwork && <img className="audio-backdrop" src={artwork} alt="" onError={() => setFailedArtwork(artwork)} />}
@@ -2027,10 +2064,17 @@ export function PlayerProvider({
                       {!source && <span className="audio-scene-label">Источник недоступен</span>}
                     </div>
                   )}
-                  {sceneAllowed && watchClip && <ClipVideo key={(relayKey ?? sourceKey) + watchClip.streamUrl} url={watchClip.streamUrl} audio={native}
-                    running={playing && phase === "playing"} onClick={event => {
-                      videoClick.click(event.detail, toggle, () => { void toggleFullscreen(); });
-                    }} />}
+                  {pictures.map(picture => (
+                    <ClipVideo key={JSON.stringify([picture.itemId, picture.url])}
+                      url={picture.token ? `${picture.url}?hibiki-audio=${picture.token}` : picture.url}
+                      fallbackUrl={picture.loop ? undefined : picture.url}
+                      poster={!picture.loop && showArtwork ? artwork : undefined}
+                      loop={picture.loop} pending={picture.pending}
+                      audio={native} audioKey={relayKey ?? sourceKey} running={!picture.pending && playing && (!picture.loop || phase === "playing")}
+                      onDirect={picture.pending || !picture.token ? undefined : () => setDirectVideoKey(picture.token)}
+                      onFailure={picture.pending || picture.loop ? undefined : failPicture}
+                      onClick={picture.pending ? undefined : event => videoClick.click(event.detail, toggle, () => { void toggleFullscreen(); })} />
+                  ))}
                 </div>
                 {loadingLabel && <div className="playback-loading" role="status">{loadingLabel}</div>}
                 <div className="watch-controls">
