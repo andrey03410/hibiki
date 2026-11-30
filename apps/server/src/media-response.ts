@@ -3,6 +3,7 @@ import { Readable } from "node:stream";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { mediaRangeStream } from "./media-pacing";
 import { invariant } from "./errors";
+import { buildFlacView } from "./flac-view";
 import { fullSpeedMedia } from "./kaname";
 import { readOnlyMediaFlags } from "./media-playback";
 import { buildAudioView, buildVideoView, readAudioRange, type AudioView } from "./mp4-audio";
@@ -57,16 +58,17 @@ export async function sendMediaFile(request: FastifyRequest, reply: FastifyReply
         () => buildVideoView(handle, info.size, audio));
       invariant(view, 404, "visual_view_missing", "Видеоряд недоступен");
     } else if (audio) {
-      invariant(file.mime === "video/mp4", 404, "audio_view_missing", "Звуковая дорожка недоступна");
-      view = await cachedView(JSON.stringify([file.id, file.hash, info.size, info.mtimeMs]),
-        () => buildAudioView(handle, info.size));
+      const flac = file.mime === "audio/flac";
+      invariant(flac || file.mime === "video/mp4", 404, "audio_view_missing", "Звуковая дорожка недоступна");
+      view = await cachedView(JSON.stringify([file.mime, file.id, file.hash, info.size, info.mtimeMs]),
+        () => flac ? buildFlacView(handle, info.size) : buildAudioView(handle, info.size));
       invariant(view, 404, "audio_view_missing", "Звуковая дорожка недоступна");
-      reply.header("etag", `"${etag}-a1"`);
+      reply.header("etag", `"${etag}-${flac ? "f1" : "a1"}"`);
     }
     if (typeof audio === "number" || (!audio && etag !== file.hash)) reply.header("etag", '"' + etag + '"');
     const size = view?.bytes ?? info.size;
     const range = request.headers.range ? byteRange(request.headers.range, size) : undefined;
-    const mime = typeof audio === "number" ? "video/mp4" : view ? "audio/mp4" : file.mime;
+    const mime = typeof audio === "number" ? "video/mp4" : view && file.mime === "video/mp4" ? "audio/mp4" : file.mime;
     reply.type(mime).header("accept-ranges", "bytes");
     if (range === null) return reply.code(416).header("content-range", `bytes */${size}`).send();
     if (range) reply.code(206).header("content-range", `bytes ${range.start}-${range.end}/${size}`);
