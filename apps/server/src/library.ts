@@ -394,10 +394,10 @@ export class LibraryService {
     browserJobs = false,
     onInvalidPlaylist?: (id: string) => void,
   ): Promise<LibraryDto> {
-    const [items, tags, playlistRows, jobs] = await Promise.all([
+    const [identities, tags, playlistRows, jobs] = await Promise.all([
       db.item.findMany({
         where: { ownerId },
-        include: ownedItemInclude(ownerId),
+        select: { id: true },
         orderBy: { createdAt: "desc" },
       }),
       listTags(db, ownerId, true),
@@ -412,6 +412,16 @@ export class LibraryService {
         take: 50,
       }),
     ]);
+    const items: ItemDto[] = [];
+    for (let start = 0; start < identities.length; start += 150) {
+      const ids = identities.slice(start, start + 150).map(item => item.id);
+      const rows = await db.item.findMany({ where: { ownerId, id: { in: ids } }, include: ownedItemInclude(ownerId) });
+      const byId = new Map(rows.map(item => [item.id, item]));
+      for (const id of ids) {
+        const item = byId.get(id);
+        if (item) items.push(itemDto(item));
+      }
+    }
     const playlists: PlaylistDto[] = [];
     for (const row of playlistRows) {
       try {
@@ -422,7 +432,7 @@ export class LibraryService {
       }
     }
     return {
-      items: items.map(itemDto),
+      items,
       tags,
       playlists,
       jobs: jobs.map(jobDto),

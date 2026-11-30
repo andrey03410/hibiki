@@ -88,3 +88,26 @@ it("downloads and restores a private full copy via ranges and streamed upload", 
     await ctx.close();
   }
 });
+
+it("backs up and estimates selections from libraries above SQLite's parameter limit", async () => {
+  const ctx = await testContext();
+  const jobs = new JobsService(ctx.db, ctx.library, ctx.root);
+  const itemIds = Array.from({ length: 3_000 }, (_, index) => `song-${String(index).padStart(4, "0")}`);
+  try {
+    for (let index = 0; index < itemIds.length; index += 150) {
+      await ctx.db.item.createMany({ data: itemIds.slice(index, index + 150).map(id => ({
+        id, ownerId: ctx.userId, title: id, originalTitle: id, kind: "audio",
+      })) });
+    }
+    const backup = await jobs.create(ctx.userId, "export", { mode: "full" }, true);
+    await jobs.runOnce();
+    expect(await jobs.get(ctx.userId, backup.id, true)).toMatchObject({
+      state: "done", result: { counts: { items: 3_000 }, withoutFile: { no_source: 3_000 } },
+    });
+    const share = await jobs.estimateExport(ctx.userId, { mode: "share", itemIds }, true);
+    expect(share.skipped).toHaveLength(3_000);
+    expect((await ctx.library.snapshot(ctx.userId, false, undefined, false)).items).toHaveLength(3_000);
+  } finally {
+    await ctx.close();
+  }
+});
