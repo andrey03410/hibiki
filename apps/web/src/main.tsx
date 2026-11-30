@@ -56,6 +56,7 @@ import {
   RefreshCw,
   Heart,
   Sparkle,
+  SquareCheck,
 } from "lucide-react";
 import type {
   ItemDto,
@@ -77,7 +78,7 @@ import { ArtworkImage, ItemArtwork } from "./ItemArtwork.tsx";
 import { Drawer, GenerativeCover, QualityBadge } from "./design/primitives";
 import { useMobileLayout } from "./design/viewport";
 import { installSheets, leaveSheets } from "./design/sheet";
-import { useLongPress } from "./design/long-press";
+import { fromNestedLayer, useLongPress } from "./design/long-press";
 import { qualityRows, qualityTitle } from "./quality";
 import { useCoverTint } from "./design/ambient";
 import { PlaylistCard, PlaylistCover } from "./PlaylistCard";
@@ -1067,6 +1068,7 @@ const ItemRow = React.memo(function ItemRow({ item, index, catalog, checked, sel
   const selectable = mobile && inLibrary && checked !== undefined;
   const { onClickCapture: afterLongPress, ...longPress } = useLongPress(() => onSelect(item.id, !checked), selectable);
   const rowClickCapture = (event: React.MouseEvent) => {
+    if (fromNestedLayer(event)) return;
     afterLongPress?.(event);
     if (event.defaultPrevented || !selectable || !selecting) return;
     if (event.target instanceof Element && event.target.closest('input[type="checkbox"]')) return;
@@ -1227,6 +1229,7 @@ const ItemRow = React.memo(function ItemRow({ item, index, catalog, checked, sel
         if (event.target instanceof Element && event.target.closest("button:not(:disabled):not(.favorite-button), a")) setMenuOpen(false);
       }}>
         <FavoriteButton item={item} withLabel />
+        {selectable && !selecting && <button type="button" onClick={() => onSelect(item.id, true)}><SquareCheck size={18} />Выбрать</button>}
         {menuItems}
       </div>}
     </Drawer>

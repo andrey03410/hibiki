@@ -38,12 +38,6 @@ export function cancelsLongPress(dx: number, dy: number): boolean {
   return Math.hypot(dx, dy) > TAP_SLOP;
 }
 
-/** New index of a dragged queue row from the finger offset and fixed row height. */
-export function reorderTarget(from: number, offset: number, rowHeight: number, count: number): number {
-  if (rowHeight <= 0 || count <= 0) return from;
-  return Math.max(0, Math.min(count - 1, from + Math.round(offset / rowHeight)));
-}
-
 /**
  * History entries pushed for open sheets: `back` closes the topmost one.
  * Each open sheet owns one entry; closing it any other way goes back once.

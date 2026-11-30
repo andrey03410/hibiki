@@ -8,8 +8,8 @@
 import { isMobileLayout } from "./viewport";
 import { SheetStack, sheetOffset, sheetReleaseCloses, startsSheetDrag, type DragSample } from "./gestures";
 
-const SHEETS = ".ds-pop, .directory-menu, dialog.ds-drawer, dialog.modal";
-const OPEN_SHEETS = ".ds-pop:popover-open, .directory-menu:popover-open, dialog.ds-drawer[open], dialog.modal[open]";
+const SHEETS = ".ds-pop, .directory-menu, dialog.ds-drawer, dialog.modal, dialog.queue-playlist-dialog";
+const OPEN_SHEETS = ".ds-pop:popover-open, .directory-menu:popover-open, dialog.ds-drawer[open], dialog.modal[open], dialog.queue-playlist-dialog[open]";
 const NO_DRAG = "input, textarea, select, [contenteditable], input[type=range]";
 
 interface Entry { path: string }
@@ -38,16 +38,33 @@ function opened(sheet: HTMLElement, replace = false) {
   entries.set(sheet, { path: here() });
   const state = { ...(history.state ?? {}), hibikiSheet: depth };
   if (replace) history.replaceState(state, ""); else history.pushState(state, "");
+  // An autofocused field would raise the keyboard over half of the new sheet, and an
+  // autofocused button looks selected under a finger. Focus moves to the sheet itself,
+  // so screen readers stay inside it.
+  requestAnimationFrame(() => {
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement) || active === sheet || !sheet.contains(active)) return;
+    if (!sheet.hasAttribute("tabindex")) sheet.setAttribute("tabindex", "-1");
+    sheet.focus({ preventScroll: true });
+  });
 }
 
-/** Forgets a closed sheet; returns true when its history entry is current and should be given back. */
-function closed(sheet: HTMLElement, detached = false): boolean {
+/**
+ * Forgets a closed sheet; returns true when its history entry belongs to the current
+ * page. A sheet closed by its own controls or unmounted gives its entry back; after a
+ * navigation the page changed and going back would undo the navigation.
+ */
+function closed(sheet: HTMLElement): boolean {
   if (!stack.has(sheet)) return false;
   const entry = entries.get(sheet);
-  const top = stack.remove(sheet);
-  // A sheet closed by its own controls gives its history entry back. After a
-  // navigation or unmount the entry stays: going back would undo the navigation.
-  return top && !detached && entry?.path === here() && typeof history.state?.hibikiSheet === "number";
+  stack.remove(sheet);
+  return entry?.path === here();
+}
+
+/** History entries of sheets above the ones still open on this page. */
+function staleEntries() {
+  const depth = typeof history.state?.hibikiSheet === "number" ? history.state.hibikiSheet : 0;
+  return Math.max(0, depth - stack.depth);
 }
 
 function goBack(count: number) {
@@ -61,9 +78,12 @@ function goBack(count: number) {
  * one (row menu → item card) takes over its history entry: `back` followed by
  * `pushState` in one task would lose the new entry.
  */
-function settle(closes: [HTMLElement, boolean][], opens: HTMLElement[]) {
-  let back = 0;
-  for (const [sheet, detached] of closes) if (closed(sheet, detached)) back++;
+function settle(closes: HTMLElement[], opens: HTMLElement[]) {
+  let here = false;
+  for (const sheet of closes) if (closed(sheet)) here = true;
+  // Counted from the history state, not per sheet: two sheets closing together in any
+  // order give back both entries.
+  let back = here ? staleEntries() : 0;
   for (const sheet of opens) {
     if (back > 0) { back--; opened(sheet, true); } else opened(sheet);
   }
@@ -90,6 +110,9 @@ function onPopState() {
   }
   const depth = typeof history.state?.hibikiSheet === "number" ? history.state.hibikiSheet : 0;
   stack.popTo(depth).forEach(closeSheet);
+  // Back landed on entries of sheets that a navigation closed: skip them, or the
+  // next Back press would seem to do nothing.
+  if (isMobileLayout() && staleEntries() > 0) goBack(staleEntries());
 }
 
 function watchDrag() {
@@ -152,21 +175,22 @@ export function installSheets() {
   document.addEventListener("toggle", event => {
     const target = event.target;
     if (!(target instanceof HTMLElement) || !target.matches(SHEETS)) return;
-    if ((event as ToggleEvent).newState === "open") settle([], [target]); else settle([[target, false]], []);
+    if ((event as ToggleEvent).newState === "open") settle([], [target]); else settle([target], []);
   }, true);
   new MutationObserver(records => {
     // Closes first: a sheet that opens another one (row menu → item card) gives its
     // history entry back before the new sheet takes one.
-    const opens: HTMLElement[] = [], closes: [HTMLElement, boolean][] = [];
+    const opens: HTMLElement[] = [], closes: HTMLElement[] = [];
     for (const record of records) {
       if (record.type === "attributes" && record.target instanceof HTMLDialogElement && record.target.matches(SHEETS)) {
-        if (record.target.open) opens.push(record.target); else closes.push([record.target, false]);
+        if (record.target.open) opens.push(record.target); else closes.push(record.target);
       }
       if (record.type === "childList" && record.removedNodes.length) {
         for (const node of record.removedNodes) {
           if (!(node instanceof HTMLElement)) continue;
-          const gone = node.matches(SHEETS) ? [node] : [...node.querySelectorAll<HTMLElement>(SHEETS)];
-          gone.forEach(sheet => closes.push([sheet, true]));
+          // The removed node and every sheet nested inside it (a popover inside a dialog).
+          if (node.matches(SHEETS)) closes.push(node);
+          closes.push(...node.querySelectorAll<HTMLElement>(SHEETS));
         }
       }
     }

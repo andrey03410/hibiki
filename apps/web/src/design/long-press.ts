@@ -6,6 +6,12 @@ import { cancelsLongPress, LONG_PRESS_MS } from "./gestures";
  * swallows the click that follows and the system context menu. Mouse is ignored,
  * so the desktop keeps its behaviour.
  */
+/** True for events from a sheet or popover rendered inside the element (e.g. a row's menu sheet). */
+export function fromNestedLayer(event: { target: EventTarget | null; currentTarget: EventTarget | null }) {
+  const layer = event.target instanceof Element ? event.target.closest("dialog, [popover]") : null;
+  return !!layer && event.currentTarget instanceof Element && event.currentTarget !== layer && event.currentTarget.contains(layer);
+}
+
 export function useLongPress(onLongPress: () => void, enabled: boolean) {
   const timer = useRef<number | undefined>(undefined);
   const start = useRef<{ x: number; y: number } | undefined>(undefined);
@@ -21,7 +27,7 @@ export function useLongPress(onLongPress: () => void, enabled: boolean) {
   if (!enabled) return {};
   return {
     onPointerDown(event: PointerEvent) {
-      if (event.pointerType === "mouse" || event.button !== 0) return;
+      if (event.pointerType === "mouse" || event.button !== 0 || fromNestedLayer(event)) return;
       fired.current = false;
       start.current = { x: event.clientX, y: event.clientY };
       window.clearTimeout(timer.current);
