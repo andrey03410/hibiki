@@ -1,4 +1,4 @@
-import type { ItemDto } from "@hibiki/contracts";
+import type { ItemDto, PlaybackTiming } from "@hibiki/contracts";
 import { useEffect, useMemo } from "react";
 import { api } from "./api";
 import { announceHistoryChanged } from "./history-events";
@@ -14,7 +14,7 @@ export type HistoryPreference = {
   pruned: boolean;
 };
 
-export type ListeningSnapshot = {
+export type ListeningSnapshot = PlaybackTiming & {
   id: string;
   ownerId: string;
   itemId: string;
@@ -36,6 +36,10 @@ type Attempt = Selection & {
   startedAt: number;
   serverStart?: number;
   lastSent: number;
+  startMs?: number;
+  stalls: number;
+  stallMs: number;
+  stalledAt?: number;
   listened: number;
   seeks: number;
   covered: number;
@@ -46,7 +50,7 @@ type Attempt = Selection & {
   anchor?: { position: number; at: number; playbackRate: number };
   playing: boolean;
 };
-type Draft = {
+type Draft = PlaybackTiming & {
   attempt: Attempt;
   at: number;
   reason: ListeningSnapshot["reason"];
@@ -102,6 +106,7 @@ export function createListeningTracker(
 ) {
   let selected: Selection | undefined;
   let current: Attempt | undefined;
+  let requestedAt: number | undefined;
   let preference: Pick<HistoryPreference, "enabled" | "serverTime" | "recordAfter"> | undefined;
   let offset = 0;
   const pending: Draft[] = [];
@@ -111,7 +116,7 @@ export function createListeningTracker(
   }
   function publish(draft: Draft) {
     if (!preference?.enabled) return;
-    const { attempt, at, reason, duration, maxPlaybackRate, listened, covered, seeks } = draft;
+    const { attempt, at, reason, duration, maxPlaybackRate, listened, covered, seeks, startMs, stalls, stallMs } = draft;
     const start = serverStart(attempt);
     if (start <= preference.recordAfter) return;
     send({
@@ -121,13 +126,14 @@ export function createListeningTracker(
       playlistId: attempt.playlistId,
       trigger: attempt.trigger,
       endedAt: new Date(start + Math.floor(at - attempt.startedAt)).toISOString(),
-      reason, duration, maxPlaybackRate, listened, covered, seeks,
+      reason, duration, maxPlaybackRate, listened, covered, seeks, startMs, stalls, stallMs,
     });
   }
   function snapshot(attempt: Attempt, reason: Draft["reason"], at = now()) {
     attempt.lastSent = at;
-    const { duration, maxPlaybackRate, listened, covered, seeks } = attempt;
-    const draft = { attempt, reason, at, duration, maxPlaybackRate, listened, covered, seeks };
+    const { duration, maxPlaybackRate, listened, covered, seeks, startMs, stalls, stallMs, stalledAt } = attempt;
+    const draft = { attempt, reason, at, duration, maxPlaybackRate, listened, covered, seeks, startMs, stalls,
+      stallMs: Math.round(stallMs + (stalledAt === undefined ? 0 : at - stalledAt)) };
     if (preference) publish(draft);
     else {
       if (pending.length === pageWarmupBuffer) pending.shift();
@@ -137,6 +143,7 @@ export function createListeningTracker(
   function finish(reason: ListeningEnd) {
     if (current) snapshot(current, reason);
     current = undefined;
+    requestedAt = undefined;
     if (selected) selected = { ...selected, trigger: "manual" };
   }
   function checkpoint() {
@@ -144,7 +151,22 @@ export function createListeningTracker(
       snapshot(current, "playing");
   }
 
+  function endWait(at = now()) {
+    requestedAt = undefined;
+    if (current?.stalledAt === undefined) return;
+    current.stallMs += at - current.stalledAt;
+    current.stalledAt = undefined;
+  }
   const controls = {
+    waiting() {
+      if (!selected || preference?.enabled === false) return;
+      if (!current) requestedAt ??= now();
+      else if (current.stalledAt === undefined) {
+        current.stalledAt = now();
+        current.stalls++;
+      }
+    },
+    endWait,
     select(item: ItemDto | null, playlistId?: string, trigger: ListeningTrigger = "manual") {
       finish("interrupted");
       selected = item ? { item, playlistId, trigger } : undefined;
@@ -158,12 +180,15 @@ export function createListeningTracker(
         current = {
           ...selected, uuid: uuid(), startedAt: at, lastSent: at,
           listened: 0, covered: 0, seeks: 0, ranges: [], playing: true,
+          startMs: requestedAt === undefined ? undefined : Math.round(at - requestedAt),
+          stalls: 0, stallMs: 0,
           playbackRate: rate, maxPlaybackRate: rate,
         };
         // Events after an observed reset/opt-in belong to the new generation,
         // even if this callback falls on the same millisecond.
         if (preference) current.serverStart = Math.max(Math.floor(at + offset), preference.recordAfter + 1);
       }
+      endWait(at);
       current.playing = true;
       current.playbackRate = rate;
       current.maxPlaybackRate = Math.max(current.maxPlaybackRate, rate);

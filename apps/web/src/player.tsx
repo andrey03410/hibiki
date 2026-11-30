@@ -668,6 +668,12 @@ export function PlayerProvider({
   const mediaKey = useRef(sourceKey);
   const feedback = useMemo(() => new PlaybackFeedback(), [sourceKey]);
   const phase = useSyncExternalStore(feedback.subscribe, feedback.snapshot);
+  useLayoutEffect(() => feedback.subscribe(() => {
+    if (feedback.snapshot() === "waiting") {
+      history.waiting();
+      playbackMark("audio-wait", { position: native.current?.currentTime ?? live.current.position });
+    } else if (feedback.snapshot() === "idle") history.endWait();
+  }), [feedback, history, delivery]);
   useEffect(() => { if (phase === "playing" && videoKey) setArmedVideoKey(videoKey); }, [phase, videoKey]);
   useEffect(() => { if (phase === "playing") firstSound.current?.(); }, [phase, sourceKey]);
   const loadingLabel = feedback.label;
