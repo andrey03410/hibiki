@@ -341,3 +341,26 @@ it("allows a quota-limited listener to remux a clip, bounds the output and gates
     expect(await f.db.kanameStorage.count()).toBe(0);
   } finally { await f.close(); }
 });
+
+it("streams media at full speed only to the site owner", async () => {
+  const f = await fixture();
+  try {
+    await f.db.user.create({ data: { id: "owner-id", login: "andrey", passwordHash: "unused" } });
+    await bindSubject(f.db, "owner-id", "owner");
+    const owner = { cookie: "hibiki_session=" + await f.auth.createSession("owner-id", true) };
+    const sound = wav(4);
+    async function timed(userId: string, headers: Record<string, string>) {
+      const filePath = path.join(f.root, userId + ".wav");
+      await writeFile(filePath, sound);
+      const url = (await f.library.importLocal(userId, filePath)).item.sources[0].streamUrl!;
+      const started = performance.now();
+      const res = await f.app.inject({ url, headers: { ...headers, range: `bytes=0-${sound.length - 1}`, "x-hibiki-audio-rate": "65536" } });
+      expect(res.statusCode).toBe(206);
+      expect(res.rawPayload.equals(sound)).toBe(true);
+      return performance.now() - started;
+    }
+    expect(await timed(f.userId, f.alice)).toBeGreaterThan(700);
+    expect(await timed(f.otherUserId, f.bob)).toBeGreaterThan(700);
+    expect(await timed("owner-id", owner)).toBeLessThan(400);
+  } finally { await f.close(); }
+});
