@@ -85,6 +85,26 @@ describe("tab-local audio delivery", () => {
     expect(reads.at(-1)).toEqual({ range: "bytes=700000-", rate: null });
     delivery.clear();
   });
+  it("resumes an interrupted range after ten seconds of connection errors", async () => {
+    vi.useFakeTimers({toFake:["setTimeout","clearTimeout","performance"]});
+    const server = origin();
+    const failure = vi.fn();
+    const delivery = new AudioDelivery((url, init) => {
+      if (performance.now() < 10_000) return Promise.reject(new TypeError("Failed to fetch"));
+      return server.fetcher(url, init);
+    });
+    try {
+      delivery.select(file("interrupted"), "interrupted", failure);
+      const startup = delivery.start().then(() => "ready", () => "failed");
+      await vi.advanceTimersByTimeAsync(11_000);
+      await expect(startup).resolves.toBe("ready");
+      expect(failure).not.toHaveBeenCalled();
+      expect(server.ranges).toEqual(["bytes=0-99999"]);
+    } finally {
+      delivery.clear();
+      vi.useRealTimers();
+    }
+  });
   it("reuses a prepared prefix, fills holes through EOF once and serves an offline suffix", async () => {
     const server = origin();
     const delivery = new AudioDelivery(server.fetcher);

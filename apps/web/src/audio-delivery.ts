@@ -1,5 +1,5 @@
 import type { SourceDto } from "@hibiki/contracts";
-import { mediaWatchdog } from "./media-watchdog";
+import { mediaWatchdog, retryMediaTransfer } from "./media-watchdog";
 import { playbackMark } from "./playback-debug";
 
 const MiB = 1024 * 1024;
@@ -151,7 +151,7 @@ class AudioBytes {
     if (!this.bytesPerSecond || this.unpaced) return;
     const ahead = this.bufferedAhead();
     const paced = this.paced ? ahead >= 30 : ahead >= 60;
-    if (paced === this.paced) return;
+    if (paced === this.paced || (paced && [...this.demands.values()].some(at => !this.rangeAt(at)))) return;
     this.paced = paced;
     if (this.transfer?.bulk && this.transfer.cursor < this.transfer.end && !!this.transfer.rate !== paced)
       this.transfer.controller.abort();
@@ -303,7 +303,7 @@ class AudioBytes {
       }
     }
     if (gap) {
-      if (this.filling && gap[0] === this.prefix) priority = "low";
+      if (demand === undefined && this.filling && gap[0] === this.prefix) priority = "low";
       this.launch(gap, false, gap[0] >= this.prefix && gap[1] === size, priority, bulk);
     }
   }
@@ -327,6 +327,7 @@ class AudioBytes {
     const stop = job.controller.signal;
     for (let attempt = 1; ; attempt++) {
       stop.throwIfAborted();
+      const resumedAt = job.cursor;
       const timeout = new AbortController();
       const signal = AbortSignal.any([stop, timeout.signal]);
       const watchdog = mediaWatchdog(() => [...this.demands.values()].some(at =>
@@ -335,6 +336,7 @@ class AudioBytes {
         timeout.abort(new Error("Audio transfer stalled"));
       });
       job.checkTimeout = watchdog.check;
+      let retryError: unknown;
       try {
         const at = job.cursor;
         const started = performance.now();
@@ -394,10 +396,12 @@ class AudioBytes {
         return;
       } catch (error) {
         if (!stop.aborted && job.cursor === job.end) return;
-        if (stop.aborted || error instanceof AccessDenied || error instanceof MissingAudioView || attempt >= 3) throw error;
+        if (stop.aborted || error instanceof AccessDenied || error instanceof MissingAudioView) throw error;
         playbackMark("audio-range-retry", { at: job.cursor, attempt });
+        if (job.cursor > resumedAt) attempt = 0;
+        retryError = error;
       } finally { watchdog.close(); job.checkTimeout = undefined; }
-      await new Promise<void>(resolve => setTimeout(resolve, attempt * 200));
+      await retryMediaTransfer(retryError, Math.max(1, attempt), stop);
     }
   }
 

@@ -1,6 +1,6 @@
 import type { SourceDto } from "@hibiki/contracts";
 import { parseVideoIndex, playableTimes, windowBytes, type TimeRanges2, type VideoIndex } from "./video-index";
-import { mediaWatchdog } from "./media-watchdog";
+import { mediaWatchdog, retryMediaTransfer } from "./media-watchdog";
 import { playbackMark } from "./playback-debug";
 
 const MiB = 1024 * 1024;
@@ -322,6 +322,7 @@ export class VideoBytes {
         timeout.abort(new Error("Video transfer stalled"));
       });
       job.checkTimeout = watchdog.check;
+      let retryError: unknown;
       try {
         const at = job.cursor, started = performance.now();
         const rate = job.paced ? this.bulkRate ?? Math.ceil(Math.max(64 * 1024, this.file.size / this.file.duration * 2))
@@ -380,9 +381,9 @@ export class VideoBytes {
         if (stop.aborted || error instanceof AccessDenied) throw error;
         // A long fill can stall now and then. Only repeated failures without progress stop it.
         if (job.cursor > resumedAt) attempt = 0;
-        else if (attempt >= 3) throw error;
+        retryError = error;
       } finally { watchdog.close(); job.checkTimeout = undefined; }
-      await new Promise<void>(resolve => setTimeout(resolve, attempt * 200));
+      await retryMediaTransfer(retryError, Math.max(1, attempt), stop);
     }
   }
   async chunk(key: symbol, at: number, end: number) {
