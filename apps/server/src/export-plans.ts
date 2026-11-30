@@ -63,7 +63,12 @@ export async function saveExportPlan(
     const view = source.view;
     return { ...entry, source: {
       path: filename, bytes: source.bytes,
-      ...(view && { view: { ...view, header: pack(view.header), headerSize: view.header.length } }),
+      ...(view && { view: {
+        header: pack(view.header),
+        headerSize: view.header.length,
+        bytes: view.bytes,
+        slices: view.slices,
+      } }),
     } };
   });
   // Compress the directory metadata too: it repeats path prefixes, IDs and hashes.
