@@ -2,7 +2,7 @@
 id: 27
 title: Ускорение загрузки и бесшовные переходы
 track: product
-stage: plan
+stage: build
 branch: codex/27-listening-speed
 pr:
 started: 2026-11-30
@@ -33,7 +33,7 @@ merged:
 - [x] Бриф — [brief.md](brief.md)
 - [x] Продукт — [product.md](product.md)
 - [x] Техника — [tech.md](tech.md)
-- [ ] План — [plan.md](plan.md)
+- [x] План — [plan.md](plan.md)
 - [ ] Реализация и QG — [verify.md](verify.md)
 - [ ] Проверка владельцем
 - [ ] Влито
