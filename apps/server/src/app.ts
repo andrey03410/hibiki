@@ -5,7 +5,7 @@ import cookie from "@fastify/cookie";
 import multipart from "@fastify/multipart";
 import staticFiles from "@fastify/static";
 import { existsSync, createReadStream } from "node:fs";
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir, rm, stat } from "node:fs/promises";
 import { resolve, join, extname, basename } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createWriteStream } from "node:fs";
@@ -24,7 +24,10 @@ import { allowedLocalPath, storagePath } from "./media";
 import { sendMediaFile } from "./media-response";
 import { registerMcp } from "./mcp";
 import { receiveVisualUpload, visualGrant, visualUploadOptions, type VisualUpload } from "./visual-upload";
-import { uploadPolicy } from "./upload-policy";
+import { ensureFreeSpace, uploadPolicy } from "./upload-policy";
+import { exportEstimateSchema } from "./backup-options";
+import { parseZipRange } from "./export-zip";
+import type { Readable } from "node:stream";
 import { artworkQuery, ArtworkService } from "./artwork";
 import { browserOwner, registerNotes } from "./notes";
 import { registerClassification } from "./classification";
@@ -53,6 +56,7 @@ export interface UploadGrant {
   expires: number;
   archive: boolean;
   visual?: VisualUpload;
+  streamId?: string;
 }
 export interface Services {
   db: Db;
@@ -313,6 +317,8 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
     archive = false,
   ) => {
     const access = await ownerAccess(db, ownerId);
+    const estimate = Number(request.headers["content-length"]);
+    await ensureFreeSpace(storageRoot, Number.isSafeInteger(estimate) && estimate > 0 ? estimate : 0);
     const dir = join(storageRoot, "uploads", ownerId);
     await mkdir(dir, { recursive: true });
     const items = [];
@@ -335,7 +341,12 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
       await mkdir(temporaryDir);
       const tmp = join(temporaryDir, filename);
       try {
-        await pipeline(part.file, meterStorage(db, ownerId, access, hold, temporaryDir), createWriteStream(tmp, { flags: "wx" }));
+        await pipeline(part.file, async function* (source) {
+          for await (const chunk of source) {
+            await ensureFreeSpace(storageRoot, chunk.length);
+            yield chunk;
+          }
+        }, meterStorage(db, ownerId, access, hold, temporaryDir), createWriteStream(tmp, { flags: "wx" }));
         invariant(
           !part.file.truncated,
           413,
@@ -385,9 +396,32 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
   app.post("/api/imports/upload", (request) =>
     receiveUpload(request, request.user!.id, true),
   );
-  app.post("/api/imports/:id/apply", (request) =>
-    jobs.applyImport(request.user!.id, idOf(request), browserAccess(request)),
-  );
+  app.post("/api/imports", (request) => jobs.streamBackups.begin(request.user!.id, browserAccess(request)));
+  await app.register(async imports => {
+    imports.addContentTypeParser("application/octet-stream", (_request, payload, done) => done(null, payload));
+    for (const url of ["/api/imports/:id/upload", "/api/uploads/:id"]) {
+      imports.head(url, async (request, reply) => {
+        invariant(request.user, 401, "unauthorized", "Войдите в Hibiki");
+        const status = await jobs.streamBackups.status(request.user.id, idOf(request), browserAccess(request));
+        return reply.header("Cache-Control", "private, no-store").header("Upload-Offset", status.offset).code(204).send();
+      });
+      imports.put(url, async (request, reply) => {
+        invariant(request.user, 401, "unauthorized", "Войдите в Hibiki");
+        const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(request.headers["content-range"] ?? "");
+        invariant(range && request.body && typeof (request.body as Readable).pipe === "function",
+          400, "import_range", "Нужны Content-Range и application/octet-stream");
+        const [, start, end, total] = range.map(Number);
+        reply.header("Cache-Control", "private, no-store");
+        const result = await jobs.streamBackups.put(request.user.id, idOf(request), browserAccess(request), { start, end, total }, request.body as Readable);
+        if (url === "/api/uploads/:id") s.uploadGrants.delete(idOf(request));
+        return result;
+      });
+    }
+  });
+  app.post("/api/imports/:id/apply", (request) => {
+    const { createPlaylist } = z.strictObject({ createPlaylist: z.boolean().optional() }).parse(request.body ?? {});
+    return jobs.applyImport(request.user!.id, idOf(request), browserAccess(request), createPlaylist);
+  });
   app.post("/api/uploads/:id", async (request) => {
     const id = idOf(request);
     const grant = s.uploadGrants.get(id);
@@ -399,6 +433,13 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
       "Ссылка загрузки истекла",
     );
     await ownerAccess(db, grant.ownerId);
+    if (grant.streamId) {
+      const reserved = await db.job.updateMany({
+        where: { id: grant.streamId, ownerId: grant.ownerId, archiveState: "uploading", state: "queued", progress: 0 },
+        data: { state: "cancelled", cancelRequested: true },
+      });
+      invariant(reserved.count === 1, 409, "import_busy", "Загрузка архива уже началась");
+    }
     if (grant.visual) return receiveVisualUpload(request, s, grant.ownerId, grant.visual);
     return receiveUpload(request, grant.ownerId, grant.archive);
   });
@@ -507,20 +548,55 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
   app.post("/api/jobs/:id/retry", (request) =>
     jobs.retry(request.user!.id, idOf(request), browserAccess(request)),
   );
+  app.get("/api/exports/estimate", (request) => {
+    const query = z.strictObject({
+      mode: z.enum(["light", "full", "share"]), offset: z.string().optional(), selection: z.string().max(20000).optional(),
+    }).parse(request.query);
+    const { offset, ...input } = exportEstimateSchema.parse({
+      ...(query.selection ? JSON.parse(query.selection) : {}), mode: query.mode, offset: query.offset,
+    });
+    return jobs.estimateExport(request.user!.id, input, browserAccess(request), offset);
+  });
+  app.post("/api/exports/estimate", (request) => {
+    const { offset, ...input } = exportEstimateSchema.parse(request.body);
+    return jobs.estimateExport(request.user!.id, input, browserAccess(request), offset);
+  });
   app.get("/api/jobs/:id/download", async (request, reply) => {
-    const path = await jobs.exportPath(request.user!.id, idOf(request), browserAccess(request));
+    const download = await jobs.exportDownload(request.user!.id, idOf(request), browserAccess(request));
     reply
       .header("Cache-Control", "private, no-store")
-      .header(
-        "content-disposition",
-        'attachment; filename="hibiki-library.zip"',
-      )
+      .header("X-Content-Type-Options", "nosniff")
       .type("application/zip");
-    return reply.send(createReadStream(path));
+    const head = () => {
+      reply.hijack();
+      reply.raw.statusCode = reply.statusCode;
+      for (const [name, value] of Object.entries(reply.getHeaders()))
+        if (value !== undefined) reply.raw.setHeader(name, value);
+      reply.raw.end();
+      return reply;
+    };
+    if (!download.plan) {
+      reply.header("Content-Disposition", 'attachment; filename="hibiki-library.zip"')
+        .header("Content-Length", (await stat(download.legacy)).size);
+      return request.method === "HEAD" ? head() : reply.send(createReadStream(download.legacy));
+    }
+    const { plan, fileName, etag } = download;
+    reply.header("Content-Disposition", `attachment; filename="hibiki-library.zip"; filename*=UTF-8''${encodeURIComponent(fileName)}`)
+      .header("ETag", etag).header("Accept-Ranges", "bytes");
+    const range = parseZipRange(request.headers.range, String(request.headers["if-range"] ?? "") || undefined, etag, plan.bytes);
+    if (!range) return reply.code(416).header("Content-Range", `bytes */${plan.bytes}`).send();
+    const { start, end, partial } = range;
+    reply.header("Content-Length", end - start + 1);
+    if (partial) reply.code(206).header("Content-Range", `bytes ${start}-${end}/${plan.bytes}`);
+    return request.method === "HEAD" ? head() : reply.send(plan.stream(start, end));
   });
   app.get("/api/settings", (request) => library.getSettings(request.user!.id));
-  app.put("/api/settings", async (request) => {
+  app.put("/api/settings", async (request, reply) => {
     const patch = z.record(z.string(), z.unknown()).parse(request.body);
+    if (Object.hasOwn(patch, "agentPrivateBackups")) {
+      browserOwner(request, reply);
+      z.boolean().parse(patch.agentPrivateBackups);
+    }
     const saved = await library.setSettings(request.user!.id, patch);
     return (request.query as { patch?: string }).patch === "1"
       ? Object.fromEntries(Object.keys(patch).map(key => [key, saved[key]])) : saved;

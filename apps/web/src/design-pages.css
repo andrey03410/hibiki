@@ -130,3 +130,43 @@
 :root .directory-menu button { border-radius: 9px; color: var(--text-2); }
 :root .directory-menu button:hover, :root .directory-menu button:focus { background: var(--s2); color: var(--text); }
 :root .directory-menu button:last-child { color: var(--danger); }
+
+/* ---------- library transfer ---------- */
+.transfer-settings, .transfer-modes, .transfer-mode, .transfer-upload { display: grid; gap: 12px; }
+.transfer-settings { gap: 18px; }
+.transfer-modes { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+.transfer-mode {
+  padding: 15px; border-radius: var(--r); background: var(--s1);
+}
+.modal .transfer-mode { padding: 0; background: none; }
+.transfer-mode:last-child:nth-child(3) { grid-column: 1 / -1; }
+.transfer-mode h3 { font-size: 14px; }
+.transfer-mode p, .transfer-upload p { line-height: 1.5; }
+.transfer-mode .check-row, .transfer-agent-setting { gap: 8px; align-items: center; }
+.transfer-mode label:has(> select), .transfer-mode label:has(> input:not([type=checkbox])) { display: grid; gap: 5px; }
+.transfer-picker { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 12px; }
+.transfer-picker select { width: 100%; }
+.transfer-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.transfer-warning {
+  padding: 8px 10px; border-radius: var(--r-sm);
+  color: var(--warn); background: color-mix(in oklab, var(--warn) 8%, transparent);
+}
+.transfer-warning summary { cursor: pointer; font-size: 12px; font-weight: 600; }
+.transfer-warning > p, .transfer-warning > dl { margin-top: 8px; }
+.transfer-warning dl > div, .transfer-entry-list > li { display: flex; justify-content: space-between; gap: 12px; }
+.transfer-warning dl > div { font-size: 12px; padding: 3px 0; }
+.transfer-entry-list {
+  display: grid; gap: 4px; margin: 8px 0; padding: 0; list-style: none;
+  overflow: auto; max-height: 192px; color: var(--text-2);
+}
+.transfer-entry-list li { padding: 4px 0; overflow-wrap: anywhere; }
+.transfer-entry-list small { color: var(--text-3); text-align: right; }
+.transfer-upload { margin-top: 10px; }
+.transfer-upload progress { width: 100%; block-size: 6px; accent-color: var(--accent); }
+.transfer-preview-title { color: var(--text); }
+@media (max-width: 640px) {
+  .transfer-modes, .transfer-picker { grid-template-columns: 1fr; }
+}
+.transfer-create-playlist { margin-top: 12px; }
+.playlist-actions-pop { padding: 6px; }
+.playlist-actions-pop .button { display: flex; width: 100%; justify-content: flex-start; }

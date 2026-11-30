@@ -124,3 +124,9 @@ transport с вызовами инструментов, реальным имп�
 ## Назначение видеоряда
 
 Вызовите `media_get` для песни и передайте её `visualRevision` как `expectedRevision`. Для донора из своей библиотеки используйте ID локального источника из `sources`. При нескольких видеодорожках поле `videoStreams` этого источника перечисляет индексы. Вызов `media_set_visual` возвращает `jobId`. Если клип ещё не загружен, `media_visual_upload_begin` выдаёт одноразовый адрес, поле multipart `file` и заранее известный `jobId`. В обоих случаях дождитесь `job_get` и прочитайте результат. При потере ответа повторите команду с тем же `operationId`. `media_clear_visual` принимает текущую ревизию песни. При конфликте получите актуальную карточку перед новым решением.
+
+## Перенос медиатеки
+
+`library_export_estimate` и `library_export` принимают `mode: light | full | share`. Для подборки передают `playlistId`, `itemIds` или фильтр `media_list`. `job_get` готовой копии даёт ссылку с данными для докачки. Параметр `includeFiles` сохранён для прежних клиентов. Настройка в браузере разрешает агенту копии с заметками и аналитикой.
+
+`library_import_begin` возвращает URL с протоколом `PUT`/Content-Range и `HEAD`/Upload-Offset. `multipart: true` выбирает прежнюю одноразовую загрузку. `library_import_local` читает ZIP из `LOCAL_MEDIA_DIRS`. `library_import_apply` принимает готовый preview и опцию `createPlaylist` для подборки.

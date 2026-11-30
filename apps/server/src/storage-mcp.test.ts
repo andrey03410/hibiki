@@ -5,7 +5,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { expect, it } from "vitest";
 import { createApp } from "./app";
-import { testContext } from "./test-utils";
+import { downloadTestArchive, testContext } from "./test-utils";
 
 it("cleans only the token owner's applied import archives and shares the estimate with HTTP", async () => {
   const ctx = await testContext();
@@ -22,7 +22,7 @@ it("cleans only the token owner's applied import archives and shares the estimat
     const call = (name: string, args: Record<string, unknown> = {}) => client.callTool({ name, arguments: args });
     const exported = await app.jobs.create(ctx.userId, "export", { includeFiles: false });
     await app.jobs.runOnce();
-    const archive = await app.jobs.exportPath(ctx.userId, exported.id);
+    const archive = await downloadTestArchive(app.jobs, ctx.root, ctx.userId, exported.id);
     const size = (await stat(archive)).size;
     const prepareLegacy = async (ownerId: string) => {
       const preview = await app.jobs.create(ownerId, "import", { archivePath: archive }, true);
@@ -39,7 +39,7 @@ it("cleans only the token owner's applied import archives and shares the estimat
     const cookies = { hibiki_session: await app.auth.createSession(ctx.userId) };
     const info = await app.inject({ url: "/api/storage", cookies });
     expect(info.statusCode).toBe(200);
-    expect(info.json()).toMatchObject({ importBytes: size, exportBytes: size, cleanable: { count: 1, bytes: size } });
+    expect(info.json()).toMatchObject({ importBytes: size, exportBytes: 0, cleanable: { count: 1, bytes: size } });
     const result = await call("storage_usage");
     expect(JSON.parse((result.content as { text: string }[])[0].text)).toEqual(info.json());
     expect((await call("storage_cleanup", { confirm: false })).isError).toBe(true);

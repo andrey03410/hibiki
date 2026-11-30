@@ -108,6 +108,7 @@ model MediaFile {
   id String @id
   ownerId String
   hash String
+  crc32 Int?
   path String
   mime String
   bytes BigInt
@@ -133,6 +134,7 @@ model MediaFile {
   visualTracks VisualTrack[]
   visualSounds ItemVisual[]
   @@unique([ownerId, hash])
+  @@index([hash, bytes])
   @@index([qualityVersion, id])
 }
 

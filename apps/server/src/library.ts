@@ -1,3 +1,4 @@
+import { ensureFreeSpace } from "./upload-policy";
 import { canRunHeavy, ownerAccess, checkItems, startHeavyStorage, finishHeavyStorage, requireHeavy, moveReservedFile, reserve, release } from "./kaname";
 import { discardReservation, lockStorage, recoverWriters } from "./storage-writer";
 import { randomUUID } from "node:crypto";
@@ -551,7 +552,10 @@ export class LibraryService {
     const reservation = randomUUID();
     let committed = false;
     try {
-      if (!media.browserCompatible) await startHeavyStorage(this.db, ownerId, access, playbackHold, workDir);
+      if (!media.browserCompatible) {
+        await ensureFreeSpace(this.storageRoot, media.bytes);
+        await startHeavyStorage(this.db, ownerId, access, playbackHold, workDir);
+      }
       const prepared = await preparePlayback(filePath, media, workDir, { signal: options.signal });
       if (prepared) await finishHeavyStorage(this.db, ownerId, playbackHold, workDir);
       const candidates = [{ path: filePath, media }, ...(prepared ? [prepared] : [])];
@@ -575,7 +579,10 @@ export class LibraryService {
           })));
         }
         staged.set(info.hash, await stageMediaCopy(this.storageRoot, ownerId, info.hash, info.ext, candidate.path,
-          info.bytes, (paths, bytes) => reserve(this.db, ownerId, bytes, access, reservation, paths),
+          info.bytes, async (paths, bytes) => {
+            if (bytes > 0) await ensureFreeSpace(this.storageRoot, bytes);
+            return reserve(this.db, ownerId, bytes, access, reservation, paths);
+          },
           move ? rename => moveReservedFile(this.db, ownerId, info.bytes, transferred!, reservation, rename) : undefined));
       }
       access = await ownerAccess(this.db, ownerId);

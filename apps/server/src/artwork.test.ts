@@ -1,3 +1,4 @@
+import { exportLibrary } from "./test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -8,7 +9,7 @@ import { parseFile } from "music-metadata";
 import { createApp } from "./app";
 import { pruneArtworkCache } from "./artwork";
 import { testContext } from "./test-utils";
-import { exportLibrary, inspectArchive, applyArchive } from "./portability";
+import { inspectArchive, applyArchive } from "./portability";
 import { storagePath } from "./media";
 
 vi.mock("strtok3", { spy: true });

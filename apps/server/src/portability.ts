@@ -1,13 +1,17 @@
 import { lockStorage, discardReservation } from "./storage-writer";
 import { HttpError } from "./errors";
-import { ownerAccess, checkItems, moveReservedFile, reserve, release, meterStorage, type Access } from "./kaname";
+import { ownerAccess, checkItems, moveReservedFile, reserve, release } from "./kaname";
+import { crc32 } from "node:zlib";
+import { createInterface } from "node:readline";
+import type { ZipEntry } from "./export-zip";
+import { countMissing, missingReason, shareSources, type ExportOptions } from "./backup-options";
+import { normalizeYoutubePlaylistUrl } from "./youtube";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream, constants } from "node:fs";
-import { copyFile, lstat, mkdir, open, realpath, rename, rm } from "node:fs/promises";
+import { copyFile, link, lstat, mkdir, open, realpath, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Transform, Readable } from "node:stream";
-import { ZipFile } from "yazl";
 import * as yauzl from "yauzl";
 import { z } from "zod";
 import {
@@ -190,11 +194,75 @@ const manifestV2 = manifestV1.extend({
   visualTracks: z.array(trackSchema).max(100000),
 });
 const manifestSchema = z.discriminatedUnion("version", [manifestV1, manifestV2]);
+export const ATTEMPTS_PATH = "analytics/attempts.jsonl";
+export const SHARE_PLAYLIST_PATH = "playlist.m3u8";
+const videoId = z.string().regex(/^[\w-]{11}$/);
+const historyPreferenceSchema = z.strictObject({ enabled: z.boolean(), resetAt: z.iso.datetime().nullable() });
+const youtubeLinksSchema = z.array(z.strictObject({
+  playlistId: id,
+  url: z.string().max(2048).transform(normalizeYoutubePlaylistUrl),
+  snapshot: z.array(z.strictObject({ externalId: videoId, itemId: id, title })).max(100_000),
+  additions: z.array(id).max(10_000),
+  hidden: z.array(videoId).max(100_000),
+  tagId: id.nullable(),
+})).max(10_000);
+const analytics = z.strictObject({
+  attemptsPath: z.literal(ATTEMPTS_PATH),
+  attempts: z.number().int().nonnegative(),
+  bytes: z.number().int().nonnegative().max(4 * 1024 ** 3),
+  sha256: z.string().regex(/^[a-f0-9]{64}$/),
+});
+const manifestV3 = manifestV2.extend({
+  version: z.literal(3),
+  appVersion: z.string().min(1).max(100),
+  kind: z.literal("backup"),
+  scope: z.enum(["light", "full"]),
+  history: z.strictObject({ preference: historyPreferenceSchema }).optional(),
+  youtube: z.strictObject({ links: youtubeLinksSchema, syncMode: z.enum(["auto", "review", "manual"]) }).optional(),
+  analytics: analytics.optional(),
+});
+const shareFileSchema = fileSchema.extend({
+  path: z.string().regex(/^files\/\d{3,6} - [^/\\:*?"<>|\x00-\x1f\x7f]+\.[a-zA-Z0-9]+$/)
+    .refine(value => Buffer.byteLength(value.slice(6)) <= 150 && value === value.normalize("NFC")),
+  included: z.literal(true),
+});
+const shareInfoSchema = z.strictObject({
+  title: z.string().min(1).max(200),
+  sharedBy: z.string().min(1).max(200),
+  order: z.array(id).max(10_000),
+  playlistBytes: z.number().int().nonnegative().max(4 * 1024 ** 2),
+});
+const shareItemSchema = manifestV2.shape.items.element.omit({
+  tagIds: true, favorite: true, performance: true, voices: true, note: true, listeningSummary: true,
+}).extend({ sources: z.array(sourceSchema.omit({ note: true })).max(100) });
+const shareManifestSchema = manifestV3.pick({
+  format: true, version: true, appVersion: true, origin: true, createdAt: true, visualTracks: true,
+}).extend({
+  kind: z.literal("share"), share: shareInfoSchema,
+  items: z.array(shareItemSchema).max(10_000), files: z.array(shareFileSchema).max(100_000),
+});
+const attemptSchema = z.strictObject({
+  id: id, itemId: id, itemTitle: title, playlistId: id.nullable(), playlistTitle: title.nullable(),
+  startedAt: z.iso.datetime(), endedAt: z.iso.datetime(),
+  trigger: z.enum(["manual", "advance", "repeat"]),
+  outcome: z.enum(["active", "completed", "partial", "skipped", "error"]),
+  reason: z.enum(["playing", "ended", "manual", "error", "interrupted"]),
+  listened: z.number().nonnegative(), seeks: counter, startMs: counter.nullable(),
+  stalls: counter, stallMs: counter,
+});
+type PortableAttempt = z.infer<typeof attemptSchema>;
+type PortableShare = z.infer<typeof shareManifestSchema>;
+type PortableBackup = z.infer<typeof manifestV3>;
+type LegacyManifest = z.infer<typeof manifestSchema>;
+type NormalizedShare = Omit<PortableShare, "items"> & Pick<PortableBackup, "items" | "tags" | "playlists" | "settings">;
 type PortableTrack = z.infer<typeof trackSchema>;
 type PortableRoles = z.infer<typeof rolesSchema>;
-export type PortableManifest = z.infer<typeof manifestSchema>;
+export type PortableManifest = (LegacyManifest | PortableBackup | NormalizedShare) &
+  { kind?: "backup" | "share"; analytics?: z.infer<typeof analytics>; share?: z.infer<typeof shareInfoSchema> };
 export function archiveRequiresBrowser(manifest: PortableManifest): boolean {
   return (
+    !!manifest.analytics ||
+    (manifest.kind === "backup" && "history" in manifest && manifest.history !== undefined) ||
     manifest.items.some(
       (item) =>
         item.note !== undefined ||
@@ -210,6 +278,11 @@ export function archiveRequiresBrowser(manifest: PortableManifest): boolean {
 }
 export interface ImportPreview {
   canApply: boolean;
+  kind?: "backup" | "share";
+  share?: { title: string; sharedBy: string };
+  attempts?: number;
+  historyRange?: { from: string; to: string };
+  bytes?: number;
   counts: { items: number; tags: number; playlists: number; files: number };
   missingFiles: string[];
   issues: string[];
@@ -221,8 +294,10 @@ export interface CheckedArchive {
   preview: ImportPreview;
   files: Map<string, ExtractedFile>;
   archiveHash: string;
+  attempts?: PortableAttempt[];
+  streamed?: boolean;
 }
-type ExtractedFile = {
+export type ExtractedFile = {
   playback?: import("./media-playback").PlaybackMetadata;
   path: string;
   hash: string;
@@ -322,29 +397,37 @@ async function verifyVisual(path: string, track: PortableTrack, signal?: AbortSi
   return checked;
 }
 
-export async function exportLibrary(
-  db: Db,
-  ownerId: string,
-  storageRoot: string,
-  destination: string,
-  options: {
-    includeFiles: boolean;
-    includeNotes?: boolean;
-    includeHistorySummary?: boolean;
-    storage?: { id: string; access: Access | null };
-    signal?: AbortSignal;
-  },
-): Promise<{ counts: ImportPreview["counts"]; missingFiles: string[] }> {
+type BuildOptions = {
+  includeFiles: boolean;
+  includeNotes?: boolean;
+  includeHistorySummary?: boolean;
+  signal?: AbortSignal;
+  mode?: ExportOptions["mode"];
+  selection?: string[];
+  title?: string;
+  onFile?: (completed: number, total: number) => Promise<void>;
+};
+
+export async function buildExportPlan(db: Db, ownerId: string, storageRoot: string, options: BuildOptions) {
   options.signal?.throwIfAborted();
   const snapshot = await db.$transaction(async (tx) => ({
     items: await tx.item.findMany({
-      where: { ownerId },
-      include: { sources: true, tags: true, visual: { include: { visualTrack: true } } },
+      where: { ownerId, ...(options.selection && { id: { in: options.selection } }) },
+      orderBy: { id: "asc" },
+      include: { sources: { where: { ownerId }, orderBy: { id: "asc" } }, tags: true,
+        sharedTrack: { select: { recipientItemId: true } }, visual: { include: { visualTrack: true } } },
     }),
-    tags: await tx.tag.findMany({ where: { ownerId } }),
-    playlists: await tx.playlist.findMany({ where: { ownerId } }),
+    tags: options.mode === "share" ? [] : await tx.tag.findMany({ where: { ownerId } }),
+    playlists: options.mode === "share" ? [] : await tx.playlist.findMany({ where: { ownerId } }),
     files: await tx.mediaFile.findMany({ where: { ownerId } }),
-    setting: await tx.setting.findUnique({ where: { userId: ownerId } }),
+    setting: options.mode === "share" ? null : await tx.setting.findUnique({ where: { userId: ownerId } }),
+    user: await tx.user.findUniqueOrThrow({ where: { id: ownerId }, select: { login: true } }),
+    attempts: options.mode && options.includeHistorySummary
+      ? await tx.listeningAttempt.findMany({ where: { ownerId }, orderBy: [{ startedAt: "asc" }, { id: "asc" }] }) : [],
+    preference: options.mode && options.includeHistorySummary
+      ? await tx.historyPreference.findUnique({ where: { ownerId } }) : null,
+    youtubeLinks: options.mode && options.mode !== "share" ? await tx.youtubeLink.findMany({ where: { ownerId } }) : [],
+    youtubeMode: options.mode && options.mode !== "share" ? await tx.youtubeSyncPreference.findUnique({ where: { ownerId } }) : null,
     history: options.includeHistorySummary
       ? await tx.listeningSummary.findMany({ where: { ownerId } })
       : [],
@@ -367,13 +450,59 @@ export async function exportLibrary(
       ],
     ),
   );
+  const ownedFiles = new Map(snapshot.files.map(file => [file.id, file]));
+  const byItemId = new Map(snapshot.items.map(item => [item.id, item]));
+  const orderedItems = options.selection
+    ? options.selection.flatMap(id => byItemId.get(id) ?? [])
+    : snapshot.items;
+  if (options.mode === "share") {
+    for (const item of orderedItems)
+      item.sources = shareSources(item.sources, item.preferredSourceId, item.visual?.soundSourceId, ownedFiles);
+  }
+  const seenFiles = new Set<string>();
+  const shareNames = new Map<string, string>();
+  const sharePaths = new Map<string, string>();
+  const setShareName = (fileId: string, index: number, title: string, suffix = "") => {
+    if (shareNames.has(fileId)) return;
+    shareNames.set(fileId, `${String(index + 1).padStart(3, "0")} - ${title}${suffix}`);
+  };
+  orderedItems.forEach((item, index) => {
+    let alternate = 0;
+    for (const source of item.sources) if (source.fileId) {
+      setShareName(source.fileId, index, item.title, alternate ? ` (${alternate + 1})` : "");
+      if (!seenFiles.has(source.fileId)) alternate++;
+      seenFiles.add(source.fileId);
+    }
+    if (item.visual) {
+      if (item.visual.soundFileId) setShareName(item.visual.soundFileId, index, item.title, " (звук)");
+      setShareName(item.visual.visualTrack.fileId, index, item.title, " (видео)");
+    }
+  });
+  const fileName = (fileId: string, extension: string, fallback?: string) => {
+    const suffix = extension.replace(/[^.a-zA-Z0-9]/g, "") || ".media";
+    if (options.mode !== "share") return `files/${fileId.replace(/[^\w-]/g, "_")}${suffix}`;
+    let base = (shareNames.get(fileId) ?? fallback ?? "001 - Запись")
+      .normalize("NFC").replace(/[/\\:*?"<>|\x00-\x1f\x7f]/g, "_");
+    const numbered = (ordinal: number) => ordinal ? ` (${ordinal})` : "";
+    let index = 0;
+    for (;;) {
+      const ending = numbered(index) + suffix;
+      while (Buffer.byteLength(base + ending) > 150) base = Array.from(base).slice(0, -1).join("");
+      const candidate = `files/${base}${ending}`;
+      if (!sharePaths.has(candidate.toLocaleLowerCase("en"))) {
+        sharePaths.set(candidate.toLocaleLowerCase("en"), fileId);
+        return candidate;
+      }
+      index++;
+    }
+  };
   const usedFiles = new Set(
-    snapshot.items.flatMap((i) =>
+    orderedItems.flatMap((i) =>
       i.sources.flatMap((s) => (s.fileId ? [s.fileId] : [])),
     ),
   );
   const originals = new Set(usedFiles);
-  const tracks = new Map(snapshot.items.flatMap(item => {
+  const tracks = new Map(orderedItems.flatMap(item => {
     const pair = item.visual;
     if (!pair) return [];
     if (pair.visualTrack.ownerId !== ownerId || !item.sources.some(source => source.id === pair.soundSourceId && source.ownerId === ownerId))
@@ -382,19 +511,33 @@ export async function exportLibrary(
     if (pair.visualTrack.streamIndex === null || originals.has(pair.visualTrack.fileId)) usedFiles.add(pair.visualTrack.fileId);
     return [[pair.visualTrack.id, pair.visualTrack] as const];
   }));
-  const entries = new Map<string, string>();
-  const videoEntries = new Map<string, { actual: string; view: AudioView }>();
+  const entries = new Map<string, ZipEntry>();
   const missingFiles: string[] = [];
-  const files: PortableManifest["files"] = [];
-  for (const file of snapshot.files.filter((f) => usedFiles.has(f.id))) {
+  const files: z.infer<typeof fileSchema>[] = [];
+  const storedFiles = snapshot.files.filter((f) => usedFiles.has(f.id));
+  let completed = 0;
+  for (const file of storedFiles) {
     options.signal?.throwIfAborted();
     let included = false;
+    const name = fileName(file.id, path.extname(file.path));
     if (options.includeFiles)
       try {
         const actual = await storagePath(storageRoot, file.path);
-        if ((await fileChecksum(actual, options.signal)) !== file.hash)
-          throw new Error("Файл изменён");
-        entries.set(file.id, actual);
+        const bytes = Number(file.bytes);
+        if ((await lstat(actual)).size !== bytes) throw new Error("Размер файла изменён");
+        let crc = file.crc32;
+        if (crc === null) {
+          const digest = createHash("sha256");
+          let checksum = 0;
+          for await (const chunk of createReadStream(actual, { signal: options.signal, highWaterMark: 1024 ** 2 })) {
+            digest.update(chunk);
+            checksum = crc32(chunk, checksum);
+          }
+          if (digest.digest("hex") !== file.hash) throw new Error("Файл изменён");
+          crc = checksum | 0;
+          if (options.mode) await db.mediaFile.updateMany({ where: { id: file.id, path: file.path, crc32: null }, data: { crc32: crc } });
+        }
+        entries.set(file.id, { name, size: bytes, crc32: crc >>> 0, source: { path: actual, bytes } });
         included = true;
       } catch (error) {
         if (options.signal?.aborted) throw error;
@@ -403,17 +546,17 @@ export async function exportLibrary(
     files.push({
       id: file.id,
       hash: file.hash,
-      path: `files/${file.id.replace(/[^\w-]/g, "_")}${path.extname(file.path).replace(/[^.\w]/g, "")}`,
+      path: name,
       bytes: Number(file.bytes),
       mime: fileSchema.shape.mime.parse(file.mime),
       kind: file.kind as "audio" | "video",
       duration: file.duration,
       included,
     });
+    await options.onFile?.(++completed, storedFiles.length);
   }
   const portableTracks: PortableTrack[] = [];
   const byHash = new Map(files.map(file => [file.hash, file]));
-  const ownedFiles = new Map(snapshot.files.map(file => [file.id, file]));
   for (const track of tracks.values()) {
     const signature = track.signature.split(":").at(-1)!;
     const file = ownedFiles.get(track.fileId);
@@ -426,31 +569,42 @@ export async function exportLibrary(
     const fileId = "video-" + createHash("sha256").update(track.id).digest("hex");
     let hash = createHash("sha256").update("missing-video:" + signature).digest("hex");
     let bytes = 0, included = false;
-    const actual = await storagePath(storageRoot, file.path).catch(error => {
+    const name = fileName(fileId, ".mp4", shareNames.get(file.id));
+    const actual = options.mode === "light" ? null : await storagePath(storageRoot, file.path).catch(error => {
       if (error.code !== "ENOENT") throw error;
       return null;
     });
     if (actual) {
       const verified = await verifyVisual(actual, { id: track.id, signature, fileId, duration: track.duration, streamIndex: track.streamIndex }, options.signal);
       const digest = createHash("sha256");
-      for await (const chunk of visualBytes(actual, verified.view, options.signal)) digest.update(chunk);
-      hash = digest.digest("hex");
+      let checksum = 0;
+      if (options.includeFiles || !options.mode) {
+        for await (const chunk of visualBytes(actual, verified.view, options.signal)) {
+          digest.update(chunk);
+          checksum = crc32(chunk, checksum);
+        }
+        hash = digest.digest("hex");
+      }
       bytes = verified.view.bytes;
       included = options.includeFiles;
-      if (included) videoEntries.set(fileId, { actual, view: verified.view });
+      if (included) entries.set(fileId, { name, size: bytes, crc32: checksum,
+        source: { path: actual, bytes: Number(file.bytes), view: verified.view } });
     } else if (options.includeFiles) missingFiles.push(fileId);
     const existing = byHash.get(hash);
     if (!existing) {
-      const selected = fileSchema.parse({ id: fileId, hash, bytes, included, path: "files/" + fileId + ".mp4",
+      const selected = fileSchema.parse({ id: fileId, hash, bytes, included, path: name,
         mime: "video/mp4", kind: "video", duration: track.duration });
       files.push(selected);
       byHash.set(hash, selected);
     }
     portableTracks.push({ id: track.id, signature, fileId: existing?.id ?? fileId, streamIndex: null, duration: track.duration });
   }
-  const settings = safeSettings(
-    snapshot.setting ? JSON.parse(snapshot.setting.json) : {},
-  );
+  const settings = safeSettings(snapshot.setting ? JSON.parse(snapshot.setting.json) : {});
+  const activeItems = new Set(orderedItems.map(item => item.id));
+  const current = settings.queue[settings.queueIndex];
+  settings.queue = settings.queue.filter(itemId => activeItems.has(itemId));
+  settings.queueIndex = Math.max(0, settings.queue.indexOf(current));
+  if (Array.isArray(settings.originalQueue)) settings.originalQueue = settings.originalQueue.filter(itemId => activeItems.has(itemId));
   if (settings.queuePlaylistIds) {
     const playlistIds = new Set(
       snapshot.playlists.map((playlist) => playlist.id),
@@ -463,12 +617,13 @@ export async function exportLibrary(
       ),
     );
   }
-  const manifest = validateManifest({
+  const createdAt = new Date().toISOString();
+  const data = {
     format: "hibiki",
     ...(tracks.size ? { version: 2, visualTracks: portableTracks } : { version: 1 }),
     origin: createHash("sha256").update(ownerId).digest("hex"),
-    createdAt: new Date().toISOString(),
-    items: snapshot.items.map((item) => ({
+    createdAt,
+    items: orderedItems.map((item) => ({
       id: item.id,
       title: item.title,
       originalTitle: item.originalTitle,
@@ -527,56 +682,123 @@ export async function exportLibrary(
     })),
     files,
     settings,
+  };
+  const fileById = new Map(files.map(file => [file.id, file]));
+  const withoutFileItems = orderedItems.flatMap(item => {
+    const hasFile = item.sources.some(source => source.fileId && (options.includeFiles
+      ? entries.has(source.fileId) : !ownedFiles.get(source.fileId)?.path.startsWith("missing/")));
+    return hasFile ? [] : [{
+      itemId: item.id, title: item.title,
+      reason: missingReason(item.sources.some(source => source.provider === "youtube"), !!item.sharedTrack),
+    }];
   });
-  const json = Buffer.from(JSON.stringify(manifest));
+  const addBuffer = (name: string, buffer: Buffer): ZipEntry => ({
+    name, size: buffer.length, crc32: crc32(buffer), source: { buffer },
+  });
+  const extra: ZipEntry[] = [];
+  let raw: unknown = data;
+  let skipped: typeof withoutFileItems = [];
+  if (options.mode === "share") {
+    const keptFiles = new Set<string>();
+    const keptTracks = new Set<string>();
+    const trackById = new Map(portableTracks.map(track => [track.id, track]));
+    const list = ["#EXTM3U"];
+    const items = data.items.flatMap(item => {
+      const { tagIds: _tags, note: _note, listeningSummary: _history, favorite: _favorite,
+        performance: _performance, voices: _voices, preferredSourceId, ...card } = item;
+      const sources = card.sources.filter(source => source.provider === "youtube" || entries.has(source.fileId!))
+        .map(({ note: _sourceNote, ...source }) => source);
+      if (!sources.length) return [];
+      for (const source of sources) if (source.fileId) keptFiles.add(source.fileId);
+      const roles = card.roles;
+      const visual = roles && trackById.get(roles.visual.trackId);
+      if (roles && visual && entries.has(visual.fileId) && sources.some(source => source.id === roles.sound.sourceId)
+        && (!roles.sound.fileId || entries.has(roles.sound.fileId))) {
+        keptTracks.add(visual.id);
+        keptFiles.add(visual.fileId);
+        if (roles.sound.fileId) keptFiles.add(roles.sound.fileId);
+      } else delete card.roles;
+      const playable = sources.find(source => source.id === preferredSourceId && source.fileId && source.status === "available")
+        ?? sources.find(source => source.fileId && source.status === "available") ?? sources.find(source => source.fileId)
+        ?? sources.find(source => source.externalId);
+      const url = playable?.fileId ? fileById.get(playable.fileId)?.path
+        : playable?.externalId && `https://www.youtube.com/watch?v=${playable.externalId}`;
+      if (url) list.push(`#EXTINF:${Math.round(item.duration ?? -1)},${item.title.replace(/[\r\n]/g, " ")}`, url);
+      return [{ ...card, sources, ...(sources.some(source => source.id === preferredSourceId) && { preferredSourceId }) }];
+    });
+    const savedIds = new Set(items.map(item => item.id));
+    skipped = orderedItems.filter(item => !savedIds.has(item.id)).map(item => ({
+      itemId: item.id, title: item.title, reason: missingReason(false, !!item.sharedTrack),
+    }));
+    const m3u = Buffer.from(list.join("\n") + "\n");
+    extra.push(addBuffer(SHARE_PLAYLIST_PATH, m3u));
+    raw = {
+      format: "hibiki", version: 3, kind: "share", appVersion: "0.1.0", origin: data.origin, createdAt,
+      items, files: files.filter(file => keptFiles.has(file.id)),
+      visualTracks: portableTracks.filter(track => keptTracks.has(track.id)),
+      share: { title: options.title || "Подборка", sharedBy: snapshot.user.login, order: items.map(item => item.id), playlistBytes: m3u.length },
+    };
+  } else if (options.mode) {
+    const itemIds = new Set(data.items.map(item => item.id));
+    const playlistIds = new Set(data.playlists.map(playlist => playlist.id));
+    const tagIds = new Set(data.tags.map(tag => tag.id));
+    let details;
+    if (options.includeHistorySummary) {
+      const rows = snapshot.attempts.map(({ ownerId: _owner, bytes: _bytes, startedAt, endedAt, ...row }) =>
+        attemptSchema.parse({ ...row, startedAt: startedAt.toISOString(), endedAt: endedAt.toISOString() }));
+      const buffer = Buffer.from(rows.map(row => JSON.stringify(row) + "\n").join(""));
+      extra.push(addBuffer(ATTEMPTS_PATH, buffer));
+      details = { attemptsPath: ATTEMPTS_PATH, attempts: rows.length, bytes: buffer.length, sha256: createHash("sha256").update(buffer).digest("hex") };
+    }
+    raw = { ...data, version: 3, kind: "backup", scope: options.mode, appVersion: "0.1.0", visualTracks: portableTracks,
+      ...(options.includeHistorySummary && {
+        history: { preference: { enabled: snapshot.preference?.enabled ?? true, resetAt: snapshot.preference?.resetAt?.toISOString() ?? null } },
+        analytics: details,
+      }),
+      youtube: {
+        syncMode: snapshot.youtubeMode?.mode ?? "auto",
+        links: snapshot.youtubeLinks.filter(link => playlistIds.has(link.playlistId))
+          .map(({ playlistId, url, snapshotJson, additionsJson, hiddenJson, tagId }) => ({
+            playlistId, url, snapshot: (JSON.parse(snapshotJson) as Array<{itemId: string}>).filter(row => itemIds.has(row.itemId)),
+            additions: (JSON.parse(additionsJson) as string[]).filter(id => itemIds.has(id)), hidden: JSON.parse(hiddenJson),
+            tagId: tagId && tagIds.has(tagId) ? tagId : null,
+          })),
+      },
+    };
+  }
+  const manifest = validateManifest(raw);
+  const json = Buffer.from(JSON.stringify(raw));
   if (json.length > MAX_MANIFEST)
     throw new Error("Манифест библиотеки превышает лимит 16 MiB");
-  await mkdir(path.dirname(destination), { recursive: true });
-  const temporary = `${destination}.${randomUUID()}.part`;
-  try {
-    const archive = new ZipFile();
-    archive.addBuffer(json, "manifest.json");
-    const output = archive.outputStream as Readable;
-    archive.on("error", error => output.destroy(error));
-    const openStreams = new Set<Readable>();
-    output.once("close", () => { for (const stream of openStreams) stream.destroy(); });
-    for (const file of files) {
-      if (!file.included) continue;
-      const entry = videoEntries.get(file.id);
-      if (entry) {
-        const stream = Readable.from(visualBytes(entry.actual, entry.view, options.signal, file.hash), { objectMode: false });
-        stream.on("error", error => output.destroy(error));
-        openStreams.add(stream);
-        stream.once("close", () => openStreams.delete(stream));
-        archive.addReadStream(stream, file.path, { compress: false, size: file.bytes });
-      } else archive.addFile(entries.get(file.id)!, file.path, { compress: false });
-    }
-    const complete = pipeline(
-      archive.outputStream,
-      meterStorage(db, ownerId, options.storage?.access ?? null, options.storage?.id ?? "", [temporary, destination]),
-      createWriteStream(temporary, { flags: "wx" }),
-      { signal: options.signal },
-    );
-    archive.end();
-    await complete;
-    await rename(temporary, destination);
-  } catch (error) {
-    await rm(temporary, { force: true });
-    throw error;
-  }
   return {
-    counts: {
-      items: manifest.items.length,
-      tags: manifest.tags.length,
-      playlists: manifest.playlists.length,
-      files: files.filter((f) => f.included).length,
+    createdAt, login: snapshot.user.login,
+    entries: [addBuffer("manifest.json", json), ...manifest.files.filter(f => f.included).map(f => entries.get(f.id)!), ...extra],
+    report: {
+      counts: { items: manifest.items.length, tags: manifest.tags.length,
+        playlists: manifest.playlists.length, files: manifest.files.filter(file => file.included).length },
+      missingFiles, skipped, withoutFile: countMissing(withoutFileItems),
     },
-    missingFiles,
   };
 }
 
-function validateManifest(input: unknown): PortableManifest {
-  const manifest = manifestSchema.parse(input);
+export function validateManifest(input: unknown): PortableManifest {
+  const header = z.object({ version: z.number(), kind: z.string().optional() }).parse(input);
+  if (header.version !== 3) return validateReferences(manifestSchema.parse(input));
+  if (header.kind !== "share") return validateReferences(manifestV3.parse(input));
+  const share = shareManifestSchema.parse(input);
+  const order = share.share.order;
+  if (order.length !== share.items.length || new Set(order).size !== order.length)
+    throw new Error("Порядок подборки не совпадает с составом");
+  const shareId = createHash("sha256").update(JSON.stringify([share.share.title, order])).digest("hex");
+  return validateReferences({
+    ...share, tags: [], settings: safeSettings({}),
+    items: share.items.map(item => ({ ...item, tagIds: [] })),
+    playlists: [{ id: shareId, title: `${share.share.title} (от ${share.share.sharedBy})`, description: "",
+      definition: { version: 1, sort: "source", rule: { type: "items", ids: order }, manualOrder: order } }],
+  });
+}
+
+function validateReferences(manifest: PortableManifest): PortableManifest {
   const unique = (values: string[], kind: string) => {
     if (new Set(values).size !== values.length)
       throw new Error(`Повторяющиеся ID: ${kind}`);
@@ -648,7 +870,7 @@ function validateManifest(input: unknown): PortableManifest {
         throw new Error("Локальный источник без файла");
     }
   }
-  if (manifest.version === 2) {
+  if (manifest.version !== 1) {
     const trackIds = unique(manifest.visualTracks.map(track => track.id), "visual tracks");
     const media = new Map(manifest.files.map(file => [file.id, file]));
     const used = new Set<string>();
@@ -715,6 +937,18 @@ function validateManifest(input: unknown): PortableManifest {
     done.add(key);
   };
   for (const playlist of playlists) visit(playlist);
+  if (manifest.kind === "backup" && "scope" in manifest) {
+    if (manifest.scope === "light" && manifest.files.some(file => file.included))
+      throw new Error("Лёгкая копия содержит медиа");
+    const links = manifest.youtube?.links ?? [];
+    unique(links.map(link => link.playlistId), "привязки YouTube");
+    unique(links.map(link => link.url), "адреса плейлистов YouTube");
+    for (const link of links) {
+      requireRef(playlists, link.playlistId);
+      if (link.tagId) requireRef(tags, link.tagId);
+      for (const itemId of [...link.additions, ...link.snapshot.map(row => row.itemId)]) requireRef(items, itemId);
+    }
+  }
   const settings = safeSettings(manifest.settings);
   for (const value of [
     ...settings.queue,
@@ -787,8 +1021,8 @@ export async function inspectArchive(
           signal?.throwIfAborted();
           const name = entry.fileName;
           if (
-            (name !== "manifest.json" &&
-              !/^files\/[A-Za-z0-9._-]+$/.test(name)) ||
+            (name !== "manifest.json" && name !== ATTEMPTS_PATH && name !== SHARE_PLAYLIST_PATH &&
+              !/^files\/[^/\\]+$/.test(name)) ||
             names.has(name) ||
             names.size >= MAX_ENTRIES ||
             ((entry.externalFileAttributes >>> 16) & 0xf000) === 0xa000
@@ -856,78 +1090,7 @@ export async function inspectArchive(
     const manifest = validateManifest(
       JSON.parse(manifestBuffer.toString("utf8")),
     );
-    const known = new Set(
-      manifest.files.filter((f) => f.included).map((f) => f.path),
-    );
-    for (const name of files.keys())
-      if (!known.has(name)) throw new Error("В архиве есть файл вне манифеста");
-    const missingFiles: string[] = [];
-    for (const file of manifest.files) {
-      const actual = files.get(file.path);
-      if (!file.included) {
-        missingFiles.push(file.id);
-        continue;
-      }
-      if (!actual)
-        throw new Error(`В архиве отсутствует заявленный файл: ${file.id}`);
-      if (actual.hash !== file.hash || actual.bytes !== file.bytes)
-        throw new Error(`Не совпадает хэш или размер файла: ${file.id}`);
-      const media = await inspectFile(actual.path, { signal, standalone: true });
-      signal?.throwIfAborted();
-      if (media.kind !== file.kind || media.mime !== file.mime)
-        throw new Error(`Тип медиа не совпадает с манифестом: ${file.id}`);
-      actual.hasAudio = media.hasAudio;
-      actual.playback = media.playback;
-      if (!media.browserCompatible)
-        for (const item of manifest.items)
-          for (const source of item.sources)
-            if (source.fileId === file.id && source.status === "available") {
-              source.status = "unavailable";
-              source.reason = "unsupported_codec";
-            }
-    }
-    const missingRoles: NonNullable<ImportPreview["missingRoles"]> = [];
-    if (manifest.version === 2) {
-      const resources = new Map(manifest.files.map(f => [f.id, files.get(f.path)]));
-      const tracks = new Map(manifest.visualTracks.map(t => [t.id, t]));
-      for (const track of tracks.values()) {
-        const actual = resources.get(track.fileId);
-        if (actual) {
-          if (track.streamIndex === null && actual.hasAudio) throw new Error("Файл отдельного видеоряда содержит чужой звук");
-          await verifyVisual(actual.path, track, signal);
-        }
-      }
-      for (const { id, roles, sources } of manifest.items) {
-        if (!roles) continue;
-        const original = resources.get(sources.find(s => s.id === roles.sound.sourceId)!.fileId!);
-        const sound = roles.sound.fileId ? resources.get(roles.sound.fileId) : original;
-        if (!original || !sound) missingRoles.push({ itemId: id, role: "sound" });
-        if (original?.hasAudio === false || sound?.hasAudio === false) throw new Error("В звуковом источнике нет аудио");
-        if (!resources.get(tracks.get(roles.visual.trackId)!.fileId)) missingRoles.push({ itemId: id, role: "visual" });
-      }
-    }
-    return {
-      manifest,
-      files,
-      archiveHash: await fileChecksum(archivePath, signal),
-      preview: {
-        canApply: true,
-        counts: {
-          items: manifest.items.length,
-          tags: manifest.tags.length,
-          playlists: manifest.playlists.length,
-          files: files.size,
-        },
-        missingFiles,
-        ...(missingRoles.length && { missingRoles }),
-        issues: missingFiles.length
-          ? [
-              "Часть локальных файлов не включена; их источники будут отмечены недоступными",
-              ...(missingRoles.length ? ["Недоступно звуковых дорожек: " + missingRoles.filter(r => r.role === "sound").length + ", видеорядов: " + missingRoles.filter(r => r.role === "visual").length] : []),
-            ]
-          : [],
-      },
-    };
+    return await checkArchive(manifest, files, await fileChecksum(archivePath, signal), signal);
   } catch (error) {
     await rm(workDir, { recursive: true, force: true });
     throw error;
@@ -936,8 +1099,114 @@ export async function inspectArchive(
     signal?.removeEventListener("abort", abort);
   }
 }
+export async function inspectArchiveFile(
+  manifest: PortableManifest, name: string, actual: ExtractedFile, signal?: AbortSignal,
+) {
+  const file = manifest.files.find(file => file.path === name);
+  if (!file) return;
+  if (actual.hash !== file.hash || actual.bytes !== file.bytes)
+    throw new Error(`Не совпадает хэш или размер файла: ${file.id}`);
+  const media = await inspectFile(actual.path, { signal, standalone: true });
+  signal?.throwIfAborted();
+  if (media.kind !== file.kind || media.mime !== file.mime)
+    throw new Error(`Тип медиа не совпадает с манифестом: ${file.id}`);
+  actual.hasAudio = media.hasAudio;
+  actual.playback = media.playback;
+  if (!media.browserCompatible)
+    for (const item of manifest.items)
+      for (const source of item.sources)
+        if (source.fileId === file.id && source.status === "available") {
+          source.status = "unavailable";
+          source.reason = "unsupported_codec";
+        }
+}
 
-const mappedId = (
+export function previewArchive(manifest: PortableManifest): ImportPreview {
+  return {
+    canApply: false, kind: manifest.kind ?? "backup",
+    ...(manifest.share && { share: { title: manifest.share.title, sharedBy: manifest.share.sharedBy } }),
+    ...(manifest.analytics && { attempts: manifest.analytics.attempts }),
+    counts: { items: manifest.items.length, tags: manifest.tags.length,
+      playlists: manifest.playlists.length, files: manifest.files.filter(file => file.included).length },
+    bytes: manifest.files.reduce((bytes, file) => bytes + (file.included ? file.bytes : 0), 0),
+    missingFiles: manifest.files.filter(file => !file.included).map(file => file.id),
+    issues: [],
+  };
+}
+
+export async function checkArchive(
+  manifest: PortableManifest, files: Map<string, ExtractedFile>, archiveHash: string,
+  signal?: AbortSignal, streamed = false,
+): Promise<CheckedArchive> {
+  const known = new Set(manifest.files.filter(file => file.included).map(file => file.path));
+  const attempts: PortableAttempt[] = [];
+  if (manifest.analytics) {
+    known.add(ATTEMPTS_PATH);
+    const actual = files.get(ATTEMPTS_PATH);
+    if (!actual || actual.bytes !== manifest.analytics.bytes || actual.hash !== manifest.analytics.sha256)
+      throw new Error("Журнал прослушиваний не совпадает с манифестом");
+    const lines = createInterface({ input: createReadStream(actual.path, { signal }), crlfDelay: Infinity });
+    const ids = new Set<string>();
+    for await (const line of lines) {
+      if (line.length > 48_000 || attempts.length >= manifest.analytics.attempts) throw new Error("Журнал прослушиваний повреждён");
+      const row = attemptSchema.parse(JSON.parse(line));
+      if (ids.has(row.id) || row.startedAt > row.endedAt) throw new Error("Некорректная попытка прослушивания");
+      ids.add(row.id);
+      attempts.push(row);
+    }
+    if (attempts.length !== manifest.analytics.attempts) throw new Error("Число попыток не совпадает с манифестом");
+  }
+  if (manifest.share) {
+    known.add(SHARE_PLAYLIST_PATH);
+    if (files.get(SHARE_PLAYLIST_PATH)?.bytes !== manifest.share.playlistBytes)
+      throw new Error("Размер списка воспроизведения не совпадает с манифестом");
+  }
+  for (const name of files.keys()) if (!known.has(name)) throw new Error("В архиве есть файл вне манифеста");
+  const preview = previewArchive(manifest);
+  const { missingFiles } = preview;
+  for (const file of manifest.files) {
+    if (!file.included) continue;
+    const actual = files.get(file.path);
+    if (!actual) throw new Error(`В архиве отсутствует заявленный файл: ${file.id}`);
+    await inspectArchiveFile(manifest, file.path, actual, signal);
+  }
+  const missingRoles: NonNullable<ImportPreview["missingRoles"]> = [];
+  if (manifest.version !== 1) {
+    const resources = new Map(manifest.files.map(f => [f.id, files.get(f.path)]));
+    const tracks = new Map(manifest.visualTracks.map(t => [t.id, t]));
+    for (const track of tracks.values()) {
+      const actual = resources.get(track.fileId);
+      if (actual) {
+        if (track.streamIndex === null && actual.hasAudio) throw new Error("Файл отдельного видеоряда содержит чужой звук");
+        await verifyVisual(actual.path, track, signal);
+      }
+    }
+    for (const { id, roles, sources } of manifest.items) {
+      if (!roles) continue;
+      const original = resources.get(sources.find(s => s.id === roles.sound.sourceId)!.fileId!);
+      const sound = roles.sound.fileId ? resources.get(roles.sound.fileId) : original;
+      if (!original || !sound) missingRoles.push({ itemId: id, role: "sound" });
+      if (original?.hasAudio === false || sound?.hasAudio === false) throw new Error("В звуковом источнике нет аудио");
+      if (!resources.get(tracks.get(roles.visual.trackId)!.fileId)) missingRoles.push({ itemId: id, role: "visual" });
+    }
+  }
+  const historyRange = attempts.length ? {
+    from: attempts.reduce((min, row) => row.startedAt < min ? row.startedAt : min, attempts[0].startedAt),
+    to: attempts.reduce((max, row) => row.endedAt > max ? row.endedAt : max, attempts[0].endedAt),
+  } : undefined;
+  return {
+    manifest, files, archiveHash, attempts, streamed,
+    preview: {
+      ...preview, canApply: true, historyRange,
+      ...(missingRoles.length && { missingRoles }),
+      issues: missingFiles.length
+        ? ["Часть локальных файлов не включена; их источники будут отмечены недоступными"]
+        : [],
+    },
+  };
+}
+
+export const mappedId = (
   ownerId: string,
   origin: string,
   kind: string,
@@ -1126,9 +1395,11 @@ export async function applyArchive(
   checked: CheckedArchive,
   signal?: AbortSignal,
   inspectionHold?: string,
+  createPlaylist = true,
 ): Promise<{ added: number; reused: number; missingFiles: string[] }> {
   const access = await ownerAccess(db, ownerId);
-  const manifest = validateManifest(checked.manifest);
+  const manifest = validateReferences(checked.manifest);
+  const sameOrigin = manifest.origin === createHash("sha256").update(ownerId).digest("hex");
   signal?.throwIfAborted();
   const manifestFiles = new Map(manifest.files.map((file) => [file.id, file]));
   const fileUses = new Map<string, number>();
@@ -1158,7 +1429,7 @@ export async function applyArchive(
     }
   >();
   const reservation = randomUUID();
-  const directory = path.join("imported", ownerId, reservation);
+  const directory = path.join(checked.streamed ? "media" : "imported", ownerId, reservation);
   const inspection = inspectionHold && await db.kanameStorage.findFirst({ where: { ownerId, id: inspectionHold, expiresAt: { not: null } } });
   const inspectionDirs: string[] = JSON.parse(inspection && inspection.workPaths || "[]");
   let movedBytes = 0;
@@ -1191,10 +1462,19 @@ export async function applyArchive(
         const source = checked.files.get(file.path)!.path;
         const move = !!inspection && movedBytes + file.bytes <= Number(inspection.bytes)
           && inspectionDirs.includes(path.relative(storageRoot, path.dirname(source)));
-        await reserve(db, ownerId, move ? 0 : file.bytes, access, reservation, path.join(storageRoot, directory));
+        await reserve(db, ownerId, move || checked.streamed ? 0 : file.bytes, access, reservation, path.join(storageRoot, directory));
         cleanup.push(destination);
         await mkdir(path.dirname(destination), { recursive: true });
-        if (move) {
+        if (checked.streamed) {
+          // Keep staging until commit so interrupted application can still be retried.
+          try { await link(source, destination); }
+          catch (error) {
+            if (!["EXDEV", "ENOTSUP", "EPERM", "EMLINK"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+            const { ensureFreeSpace } = await import("./upload-policy");
+            await ensureFreeSpace(storageRoot, file.bytes);
+            await copyFile(source, destination, constants.COPYFILE_EXCL);
+          }
+        } else if (move) {
           try {
             await moveReservedFile(db, ownerId, file.bytes, inspectionHold!, reservation, () => rename(source, destination));
             movedBytes += file.bytes;
@@ -1212,7 +1492,7 @@ export async function applyArchive(
     }
     const rolesByItem = new Map<string, PortableRoles>();
     const verifiedTracks = new Map<string, { track: PortableTrack; identity: string; streamIndex: number | null }>();
-    if (manifest.version === 2) {
+    if (manifest.version !== 1) {
       const actualResource = (fileId: string) => {
         const plan = prepared.get(manifestFiles.get(fileId)!.hash)!;
         return plan.usable ? storagePath(storageRoot, plan.relative) : null;
@@ -1285,7 +1565,7 @@ export async function applyArchive(
                 ...playback,
               },
             });
-            if (manifest.version === 2 && !sourceFiles.has(file.id)) newRoleFiles.push(stored.id);
+            if (manifest.version !== 1 && !sourceFiles.has(file.id)) newRoleFiles.push(stored.id);
           } else if (plan.copied && stored.path === plan.previousPath)
             stored = await tx.mediaFile.update({
               where: { id: stored.id },
@@ -1363,11 +1643,10 @@ export async function applyArchive(
           }
           maps.tags.set(tag.id, id);
         }
-        for (const playlist of manifest.playlists)
-          maps.playlists.set(
-            playlist.id,
-            mappedId(ownerId, manifest.origin, "playlist", playlist.id),
-          );
+        for (const playlist of manifest.playlists) {
+          const original = sameOrigin && await tx.playlist.findFirst({ where: { ownerId, id: playlist.id }, select: { id: true } });
+          maps.playlists.set(playlist.id, original ? original.id : mappedId(ownerId, manifest.origin, "playlist", playlist.id));
+        }
         for (const item of manifest.items) {
           signal?.throwIfAborted();
           const deterministic = mappedId(
@@ -1378,7 +1657,7 @@ export async function applyArchive(
           );
           const candidates = new Set<string>();
           const direct = await tx.item.findFirst({
-            where: { id: deterministic, ownerId },
+            where: { id: { in: sameOrigin ? [item.id, deterministic] : [deterministic] }, ownerId },
           });
           if (direct) candidates.add(direct.id);
           for (const source of item.sources) {
@@ -1390,7 +1669,7 @@ export async function applyArchive(
                 ? `youtube:${source.externalId}`
                 : hash &&
                     fileUses.get(hash) === 1 &&
-                    !item.sources.some((s) => s.provider === "youtube")
+                    (manifest.kind === "share" || !item.sources.some((s) => s.provider === "youtube"))
                   ? `local:${hash}`
                   : undefined;
             if (key) {
@@ -1580,7 +1859,7 @@ export async function applyArchive(
             }
           }
         }
-        for (const playlist of manifest.playlists) {
+        for (const playlist of manifest.kind === "share" && !createPlaylist ? [] : manifest.playlists) {
           const newId = maps.playlists.get(playlist.id)!;
           const definition: PlaylistDefinition = {
             ...playlist.definition,
@@ -1600,7 +1879,7 @@ export async function applyArchive(
               ownerId,
               title: playlist.title,
               description: playlist.description,
-              definitionJson: JSON.stringify(definition),
+              definitionJson: JSON.stringify(playlistDefinitionSchema.parse(definition)),
               note: playlist.note,
             },
             update: {},
@@ -1611,34 +1890,76 @@ export async function applyArchive(
               data: { note: playlist.note },
             });
         }
-        const settings = {
-          ...manifest.settings,
-          queue: manifest.settings.queue.map((i) => maps.items.get(i)!),
-          ...(Array.isArray(manifest.settings.originalQueue)
-            ? {
-                originalQueue: (
-                  manifest.settings.originalQueue as string[]
-                ).map((i) => maps.items.get(i)!),
-              }
-            : {}),
-          ...(manifest.settings.queuePlaylistIds
-            ? {
-                queuePlaylistIds: Object.fromEntries(
-                  Object.entries(
-                    queueContexts.parse(manifest.settings.queuePlaylistIds),
-                  ).map(([itemId, playlistId]) => [
-                    maps.items.get(itemId)!,
-                    maps.playlists.get(playlistId)!,
-                  ]),
-                ),
-              }
-            : {}),
-        };
-        await tx.setting.upsert({
-          where: { userId: ownerId },
-          create: { userId: ownerId, json: JSON.stringify(settings) },
-          update: { json: JSON.stringify(settings) },
-        });
+        if (manifest.kind !== "share") {
+          const previous = await tx.setting.findUnique({ where: { userId: ownerId } });
+          const settings = {
+            ...(previous ? JSON.parse(previous.json) : {}),
+            ...manifest.settings,
+            queue: manifest.settings.queue.map((i) => maps.items.get(i)!),
+            ...(Array.isArray(manifest.settings.originalQueue)
+              ? {
+                  originalQueue: (
+                    manifest.settings.originalQueue as string[]
+                  ).map((i) => maps.items.get(i)!),
+                }
+              : {}),
+            ...(manifest.settings.queuePlaylistIds
+              ? {
+                  queuePlaylistIds: Object.fromEntries(
+                    Object.entries(
+                      queueContexts.parse(manifest.settings.queuePlaylistIds),
+                    ).map(([itemId, playlistId]) => [
+                      maps.items.get(itemId)!,
+                      maps.playlists.get(playlistId)!,
+                    ]),
+                  ),
+                }
+              : {}),
+          };
+          await tx.setting.upsert({
+            where: { userId: ownerId },
+            create: { userId: ownerId, json: JSON.stringify(settings) },
+            update: { json: JSON.stringify(settings) },
+          });
+        }
+        if (manifest.kind === "backup" && "scope" in manifest) {
+          if (manifest.history) {
+            const { enabled, resetAt } = manifest.history.preference;
+            await tx.historyPreference.upsert({ where: { ownerId },
+              create: { ownerId, enabled, resetAt: resetAt ? new Date(resetAt) : null }, update: {} });
+          }
+          if (manifest.youtube) {
+            await tx.youtubeSyncPreference.upsert({ where: { ownerId },
+              create: { ownerId, mode: manifest.youtube.syncMode }, update: {} });
+            for (const record of manifest.youtube.links) {
+              const playlistId = maps.playlists.get(record.playlistId)!;
+              if (await tx.youtubeLink.findFirst({ where: { OR: [{ playlistId }, { ownerId, url: record.url }] } })) continue;
+              await tx.youtubeLink.create({ data: {
+                ownerId, playlistId, url: record.url,
+                snapshotJson: JSON.stringify(record.snapshot.map(row => ({ ...row, itemId: maps.items.get(row.itemId)! }))),
+                additionsJson: JSON.stringify(record.additions.map(id => maps.items.get(id)!)),
+                hiddenJson: JSON.stringify(record.hidden),
+                tagId: record.tagId ? maps.tags.get(record.tagId)! : null,
+              } });
+            }
+          }
+          for (const { id, itemId, playlistId, startedAt, endedAt, ...attempt } of checked.attempts ?? []) {
+            if (sameOrigin && await tx.listeningAttempt.count({ where: { ownerId, id } })) continue;
+            const row = { ...attempt, id: mappedId(ownerId, manifest.origin, "attempt", id), ownerId,
+              itemId: maps.items.get(itemId) ?? mappedId(ownerId, manifest.origin, "item", itemId),
+              playlistId: playlistId ? maps.playlists.get(playlistId) ?? null : null,
+              startedAt: new Date(startedAt), endedAt: new Date(endedAt) };
+            await tx.listeningAttempt.upsert({ where: { id: row.id },
+              create: { ...row, bytes: Buffer.byteLength(JSON.stringify(row)) }, update: {} });
+          }
+          if (checked.attempts?.length) await tx.playlistCountWork.updateMany({ where: { ownerId, watchHistory: true },
+            data: { dueAt: 0, version: { increment: 1 } } });
+        }
+        if (checked.streamed && inspectionHold) {
+          const { recheckStorage } = await import("./kaname");
+          await release(tx, inspectionHold);
+          await recheckStorage(tx, ownerId, access);
+        }
         signal?.throwIfAborted();
         // A verified visual can already use a different local donor container.
         // Retire only new role files from this import which got no reference.

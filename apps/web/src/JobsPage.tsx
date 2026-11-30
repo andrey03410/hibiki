@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { Download, Plus, LoaderCircle, CircleAlert, CheckCircle2, RefreshCw } from "lucide-react";
 import type { JobDto } from "@hibiki/contracts";
-import { api } from "./api";
+import { api, formatBytes } from "./api";
+import { ArchivePreview } from "./ArchivePreview";
 import { Button, EmptyState, ErrorMessage, Modal, useData } from "./WorkspaceUi";
 import { Segmented } from "./design/primitives";
 
@@ -51,7 +52,8 @@ function JobReport({ result }: { result: any }) {
   const notices = [...(report.issues ?? []), ...(report.warnings ?? [])];
   return (
     <div className="job-report">
-      {metrics.some(([, n]) => typeof n === "number") && (
+      {result.preview && <ArchivePreview preview={report} />}
+      {!result.preview && metrics.some(([, n]) => typeof n === "number") && (
         <div className="report-counts">
           {metrics
             .filter(([, n]) => typeof n === "number")
@@ -63,12 +65,21 @@ function JobReport({ result }: { result: any }) {
             ))}
         </div>
       )}
-      {duplicates && (
+      {!result.preview && duplicates && (
         <p className="small muted">
           Совпадения: {duplicates.items} записей, {duplicates.tags} тегов,{" "}
           {duplicates.playlists} плейлистов. Существующие названия сохранятся.
         </p>
       )}
+      {typeof result.fileName === "string" && <p className="small muted">
+        {result.fileName}{typeof result.bytes === "number" ? ` · ${formatBytes(result.bytes)}` : ""}
+      </p>}
+      {typeof result.replacedBy === "string" && <p className="report-warning">
+        Экспорт заменён. <a href={`#job-${result.replacedBy}`}>Открыть свежий экспорт</a>
+      </p>}
+      {result.expired && <p className="report-warning">Срок скачивания истёк. Создайте новый архив в настройках.</p>}
+      {result.invalid && <p className="report-warning">Исходные файлы изменились. Создайте новый архив.</p>}
+      {result.privateDataExcluded && <p className="report-warning">Личные заметки и аналитика пропущены. Доступ агента можно настроить в разделе «Перенос».</p>}
       {!!report.missingFiles?.length && (
         <p className="report-warning">
           Локальных файлов вне архива: {report.missingFiles.length}. Их
@@ -80,7 +91,7 @@ function JobReport({ result }: { result: any }) {
           {notice}
         </p>
       ))}
-      {result.preview && (
+      {result.preview && !result.uploading && (
         <p className={`report-verdict ${report.canApply ? "" : "danger-text"}`}>
           {result.archiveReleased === true
             ? "Архив освобождён"
@@ -105,6 +116,7 @@ export default function JobsPage() {
   const { library, refresh, notify, openImport } = useData(),
     [filter, setFilter] = useState("all"),
     [pending, setPending] = useState(""),
+    [withoutPlaylist, setWithoutPlaylist] = useState<Set<string>>(() => new Set()),
     [importResult, setImportResult] = useState<JobDto>();
   const jobs = [...library.jobs]
     .filter(
@@ -115,12 +127,13 @@ export default function JobsPage() {
         (filter === "failed" && j.state === "failed"),
     )
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  async function action(id: string, name: string) {
+  async function action(id: string, name: string, createPlaylist?: boolean) {
     setPending(`${id}:${name}`);
     try {
       const job = await api<JobDto>(
         name === "apply" ? `/imports/${id}/apply` : `/jobs/${id}/${name}`,
         "POST",
+        createPlaylist === undefined ? undefined : { createPlaylist },
       );
       if (name === "apply" && job.state === "done") {
         setImportResult(job);
@@ -149,11 +162,21 @@ export default function JobsPage() {
             job.state === "done" &&
             result?.preview?.canApply === true;
           const archiveReleased = isPreview && result.archiveReleased === true;
+          const sharePreview = isPreview ? result.preview.share : undefined;
+          const downloading = job.kind === "export" && job.state === "done"
+            && !result?.replacedBy && !result?.expired && !result?.invalid;
+          const uploading = active && result?.uploading === true;
+          const title = result?.mode === "full" ? "Полная копия"
+            : result?.mode === "light" ? "Лёгкая копия"
+            : result?.mode === "share" ? "Подборка для друзей"
+            : result?.preview?.kind === "backup" ? "Восстановление медиатеки"
+            : result?.preview?.kind === "share" ? "Импорт подборки"
+            : JOB_NAMES[job.kind] ?? job.kind;
           const appliedJobId = archiveReleased && typeof result.appliedJobId === "string"
             ? result.appliedJobId : undefined;
           const percent = Math.min(100, Math.round(job.progress * 100));
           return (
-            <article className="job-card" key={job.id}>
+            <article className="job-card" key={job.id} id={`job-${job.id}`}>
               <div className={`job-icon ${job.state}`}>
                 {active ? (
                   <LoaderCircle size={23} className="spin" />
@@ -167,9 +190,9 @@ export default function JobsPage() {
               </div>
               <div className="job-body">
                 <div className="job-title-row">
-                  <h3>{JOB_NAMES[job.kind] ?? job.kind}</h3>
+                  <h3>{title}</h3>
                   <span className={`state-badge ${job.state}`}>
-                    {STATE_NAMES[job.state]}
+                    {uploading ? "Загрузка" : STATE_NAMES[job.state]}
                   </span>
                 </div>
                 <p className="small muted">
@@ -188,9 +211,9 @@ export default function JobsPage() {
                     </div>
                     <div className="progress-meta">
                       <span>
-                        {job.state === "queued"
-                          ? "Ожидает свободного обработчика"
-                          : `${job.completed} из ${job.total || "…"}`}
+                        {uploading
+                          ? job.total ? `Загружаем архив · ${formatBytes(job.completed)} из ${formatBytes(job.total)}` : "Загружаем архив"
+                          : job.state === "queued" ? "Ожидает свободного обработчика" : `${job.completed} из ${job.total || "…"}`}
                       </span>
                       <span>{percent}%</span>
                     </div>
@@ -198,6 +221,19 @@ export default function JobsPage() {
                 )}
                 {job.error && <ErrorMessage error={job.error} />}{" "}
                 {result && <JobReport result={result} />}
+                {sharePreview && !archiveReleased && <label className="check-row transfer-create-playlist">
+                  <input type="checkbox" checked={!withoutPlaylist.has(job.id)} disabled={pending === `${job.id}:apply`}
+                    onChange={event => {
+                      const checked = event.target.checked;
+                      setWithoutPlaylist(previous => {
+                        const next = new Set(previous);
+                        if (checked) next.delete(job.id);
+                        else next.add(job.id);
+                        return next;
+                      });
+                    }} />
+                  Создать плейлист «{sharePreview.title} (от {sharePreview.sharedBy})»
+                </label>}
               </div>
               <div className="job-actions">
                 {active && (
@@ -219,11 +255,11 @@ export default function JobsPage() {
                     Повторить
                   </Button>
                 )}
-                {job.kind === "export" && job.state === "done" && (
+                {downloading && (
                   <a
                     href={`/api/jobs/${job.id}/download`}
                     className="button primary compact"
-                    download
+                    download={typeof result?.fileName === "string" ? result.fileName : true}
                   >
                     <Download size={14} />
                     Скачать архив
@@ -233,7 +269,7 @@ export default function JobsPage() {
                   <Button
                     className="primary compact"
                     busy={pending === `${job.id}:apply`}
-                    onClick={() => action(job.id, "apply")}
+                    onClick={() => action(job.id, "apply", sharePreview ? !withoutPlaylist.has(job.id) : undefined)}
                   >
                     Применить импорт
                   </Button>

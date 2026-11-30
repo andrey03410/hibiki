@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { useNavigate, useSearchParams } from "react-router";
-import { Download, Plus, Check, Upload, KeyRound, Copy, FolderOpen, HardDrive, Youtube, History, Link2, UserRound, Bot } from "lucide-react";
+import { useSearchParams } from "react-router";
+import { Plus, Check, KeyRound, Copy, FolderOpen, HardDrive, Youtube, History, Link2, UserRound, Bot } from "lucide-react";
 import type { UserDto } from "@hibiki/contracts";
 import { api } from "./api";
 import { Button, ErrorMessage, Modal, useData } from "./WorkspaceUi";
@@ -9,21 +9,17 @@ import { StorageSettings } from "./StorageSettings";
 import { YoutubeSyncSettings } from "./YoutubeSync";
 import { HistorySettings } from "./HistorySettings";
 import { ShareManager } from "./Sharing";
+import TransferSettings from "./TransferSettings";
 
 export default function SettingsPage({ user, kaname }: { user: UserDto; kaname: boolean }) {
-  const { overview, notify, refresh, openImport } = useData(),
+  const { overview, notify } = useData(),
     [tokens, setTokens] = useState<
       { id: string; name: string; createdAt: string }[]
     >([]),
     [name, setName] = useState(""),
     [newToken, setNewToken] = useState(""),
     [busy, setBusy] = useState(false),
-    [includeFiles, setIncludeFiles] = useState(true),
-    [includeNotes, setIncludeNotes] = useState(false),
-    [includeHistorySummary, setIncludeHistorySummary] = useState(false),
-    [exportBusy, setExportBusy] = useState(false),
     [error, setError] = useState("");
-  const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const sections: { id: string; label: string; icon: ReactNode }[] = [
     { id: "storage", label: "Хранилище", icon: <HardDrive size={16} /> },
@@ -186,84 +182,7 @@ export default function SettingsPage({ user, kaname }: { user: UserDto; kaname: 
             </Button>
           </form>
         </section>}
-        {show("transfer") && <section className="settings-card">
-          <div className="settings-card-heading">
-            <span className="settings-icon warm">
-              <FolderOpen size={22} />
-            </span>
-            <div>
-              <h2>Ваша медиатека — с вами</h2>
-              <p>
-                Переносите записи, теги, плейлисты и настройки в другую
-                установку или аккаунт.
-              </p>
-            </div>
-          </div>
-          <div className="export-block">
-            <h3>Экспортировать библиотеку</h3>
-            <p className="small muted">
-              Архив сохраняет названия и связи между записями. Пароли, сессии и
-              токены в него не входят.
-            </p>
-            <label className="check-row">
-              <input
-                type="checkbox"
-                checked={includeFiles}
-                onChange={(e) => setIncludeFiles(e.target.checked)}
-              />
-              <span>
-                Включить локальные медиафайлы
-                <small>
-                  Без файлов сохранятся метаданные и ссылки на источники.
-                </small>
-              </span>
-            </label>
-            <label className="check-row">
-              <input type="checkbox" checked={includeNotes} onChange={(event) => setIncludeNotes(event.target.checked)} />
-              <span>Включить личные заметки</span>
-            </label>
-            <label className="check-row">
-              <input type="checkbox" checked={includeHistorySummary} onChange={(event) => setIncludeHistorySummary(event.target.checked)} />
-              <span>Включить сводку прослушиваний<small>Счётчики для правил плейлистов.</small></span>
-            </label>
-            <Button
-              className="subtle"
-              busy={exportBusy}
-              onClick={async () => {
-                setExportBusy(true);
-                try {
-                  await api("/jobs", "POST", {
-                    kind: "export",
-                    input: { includeFiles, includeNotes, includeHistorySummary },
-                  });
-                  await refresh();
-                  notify(
-                    "Экспорт запущен. Ссылка на архив появится в заданиях.",
-                  );
-                  navigate("/jobs");
-                } catch (e) {
-                  notify((e as Error).message, true);
-                } finally {
-                  setExportBusy(false);
-                }
-              }}
-            >
-              <Download size={16} />
-              Создать архив
-            </Button>
-          </div>
-          <div className="import-block">
-            <h3>Импортировать архив</h3>
-            <p className="small muted">
-              Hibiki проверит файлы и связи перед применением. Текущая
-              библиотека сохранится.
-            </p>
-            <Button className="subtle" onClick={openImport}>
-              <Upload size={16} />
-              Выбрать архив
-            </Button>
-          </div>
-        </section>}
+        {show("transfer") && <TransferSettings userId={user.id} />}
         {show("account") && kaname && <KanameSettings userId={user.id} />}
         {show("account") && <section className="settings-card account-settings">
           <div className="settings-card-heading">
