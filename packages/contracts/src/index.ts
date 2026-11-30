@@ -332,7 +332,7 @@ export const RULE_LIMITS = {
   depth: 20,
   nodes: 500,
   ids: 10_000,
-  bytes: 262_144,
+  bytes: 524_288,
 } as const;
 const idSchema = z.string().min(1).max(256);
 export const mediaKindSchema = z.enum(["audio", "video"]);

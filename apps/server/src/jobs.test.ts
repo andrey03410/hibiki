@@ -3,7 +3,7 @@ import { chmod, writeFile, stat, rename, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { JobsService } from "./jobs.js";
 import { hashFile } from "./media";
-import { testContext, wav } from "./test-utils.js";
+import { downloadTestArchive, testContext, wav } from "./test-utils.js";
 import { runTool } from "./youtube.js";
 
 describe("durable jobs", () => {
@@ -59,9 +59,9 @@ describe("durable jobs", () => {
     await expect(jobs.get(ctx.userId, privateJob.id)).rejects.toThrow();
     await expect(jobs.cancel(ctx.userId, privateJob.id)).rejects.toThrow();
     await jobs.runOnce();
-    await expect(jobs.exportPath(ctx.userId, privateJob.id)).rejects.toThrow();
-    await expect(jobs.exportPath(ctx.otherUserId, privateJob.id, true)).rejects.toThrow();
-    expect(await jobs.exportPath(ctx.userId, privateJob.id, true)).toMatch(/library\.hibiki\.zip$/);
+    await expect(jobs.exportDownload(ctx.userId, privateJob.id)).rejects.toThrow();
+    await expect(jobs.exportDownload(ctx.otherUserId, privateJob.id, true)).rejects.toThrow();
+    expect(await jobs.exportDownload(ctx.userId, privateJob.id, true)).toMatchObject({ fileName: expect.stringContaining("hibiki-light") });
   });
   it("requires a browser to import rules that query private history", async () => {
     await ctx.library.savePlaylist(ctx.userId, {
@@ -70,7 +70,7 @@ describe("durable jobs", () => {
     });
     const exported = await jobs.create(ctx.userId, "export", {});
     await jobs.runOnce();
-    const archivePath = await jobs.exportPath(ctx.userId, exported.id);
+    const archivePath = await downloadTestArchive(jobs, ctx.root, ctx.userId, exported.id);
     const publicImport = await jobs.create(ctx.otherUserId, "import", { archivePath });
     await jobs.runOnce();
     expect(await jobs.get(ctx.otherUserId, publicImport.id)).toMatchObject({
@@ -91,10 +91,8 @@ describe("durable jobs", () => {
     const claimed = await Promise.all([jobs.runOnce(), second.runOnce()]);
     expect(claimed.filter(Boolean)).toHaveLength(1);
     expect((await jobs.get(ctx.userId, job.id)).state).toBe("done");
-    expect(await jobs.exportPath(ctx.userId, job.id)).toContain(
-      "library.hibiki.zip",
-    );
-    await expect(jobs.exportPath(ctx.otherUserId, job.id)).rejects.toThrow();
+    expect(await jobs.exportDownload(ctx.userId, job.id)).toMatchObject({ fileName: expect.stringContaining(".zip") });
+    await expect(jobs.exportDownload(ctx.otherUserId, job.id)).rejects.toThrow();
     await second.stop();
   });
   it("keeps the source playlist title in the import report", async () => {
@@ -260,7 +258,7 @@ else { console.error('ERROR: Connection timed out'); process.exit(1); }
     });
     await jobs.runOnce();
     const preview = await jobs.create(ctx.otherUserId, "import", {
-      archivePath: await jobs.exportPath(ctx.userId, exported.id),
+      archivePath: await downloadTestArchive(jobs, ctx.root, ctx.userId, exported.id),
     });
     await jobs.runOnce();
     expect((await jobs.get(ctx.otherUserId, preview.id)).state).toBe("done");
@@ -279,7 +277,7 @@ else { console.error('ERROR: Connection timed out'); process.exit(1); }
   it("protects sibling retries and releases the archive only after both applications finish", async () => {
     const exported = await jobs.create(ctx.userId, "export", {});
     await jobs.runOnce();
-    const preview = await jobs.create(ctx.userId, "import", { archivePath: await jobs.exportPath(ctx.userId, exported.id) });
+    const preview = await jobs.create(ctx.userId, "import", { archivePath: await downloadTestArchive(jobs, ctx.root, ctx.userId, exported.id) });
     await jobs.runOnce();
     const apply = await jobs.applyImport(ctx.userId, preview.id);
     const first = await ctx.db.job.findUniqueOrThrow({ where: { id: apply.id } });
@@ -298,7 +296,7 @@ else { console.error('ERROR: Connection timed out'); process.exit(1); }
     const ownerId = ctx.userId;
     const exported = await jobs.create(ownerId, "export", {});
     await jobs.runOnce();
-    const source = await jobs.exportPath(ownerId, exported.id);
+    const source = await downloadTestArchive(jobs, ctx.root, ownerId, exported.id);
     const preview = await jobs.create(ownerId, "import", { archivePath: source }, true);
     await jobs.runOnce();
     const apply = await jobs.applyImport(ownerId, preview.id, true);

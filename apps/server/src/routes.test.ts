@@ -1,9 +1,10 @@
+import { exportLibrary } from "./test-utils";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "./app";
 import { testContext, wav } from "./test-utils";
 import { writeFile, readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { exportLibrary, inspectArchive, applyArchive } from "./portability";
+import { inspectArchive, applyArchive } from "./portability";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import ffmpeg from "ffmpeg-static";

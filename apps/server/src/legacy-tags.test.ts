@@ -1,3 +1,4 @@
+import { exportLibrary } from "./test-utils";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { join } from "node:path";
 import { readFile, readdir } from "node:fs/promises";
@@ -6,7 +7,7 @@ import { pipeline } from "node:stream/promises";
 import Sqlite from "better-sqlite3";
 import { ZipFile } from "yazl";
 import { createApp } from "./app";
-import { applyArchive, exportLibrary, inspectArchive } from "./portability";
+import { applyArchive, inspectArchive } from "./portability";
 import { testContext } from "./test-utils";
 
 let ctx: Awaited<ReturnType<typeof testContext>>;

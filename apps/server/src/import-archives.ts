@@ -1,4 +1,4 @@
-import { lstat, realpath, unlink } from "node:fs/promises";
+import { lstat, realpath, rm, unlink } from "node:fs/promises";
 import path from "node:path";
 import { Prisma } from "@prisma/client";
 import type { Db } from "./db";
@@ -110,7 +110,9 @@ export class ImportArchives {
       if (!preview) return;
       const archive = await archiveFile(this.storageRoot, id);
       if (archive) await unlink(archive.file);
-      await tx.kanameStorage.deleteMany({ where: { ownerId, id: "job-" + id } });
+      if (JSON.parse(preview.inputJson).streamed)
+        await rm(path.join(this.storageRoot, "jobs", id, "stream"), { recursive: true, force: true });
+      await tx.kanameStorage.deleteMany({ where: { ownerId, id: { in: ["job-" + id, "stream-" + id] } } });
       const result = { ...JSON.parse(preview.resultJson ?? "{}"), archiveReleased: true, appliedJobId: appliedId };
       await tx.job.update({ where: { id }, data: { archiveState: "released", resultJson: JSON.stringify(result) } });
       return archive ? { bytes: archive.bytes } : undefined;

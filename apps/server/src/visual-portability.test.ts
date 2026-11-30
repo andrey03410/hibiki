@@ -1,3 +1,4 @@
+import { exportLibrary } from "./test-utils";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { writeFile, readFile, readdir } from "node:fs/promises";
 import { execFile } from "node:child_process";
@@ -5,7 +6,7 @@ import { promisify } from "node:util";
 import { join } from "node:path";
 import ffmpeg from "ffmpeg-static";
 import { testContext, wav } from "./test-utils";
-import { exportLibrary, inspectArchive, applyArchive } from "./portability";
+import { inspectArchive, applyArchive } from "./portability";
 import { clearVisual, roleFile, setVisual } from "./visuals";
 
 let ctx: Awaited<ReturnType<typeof testContext>>;

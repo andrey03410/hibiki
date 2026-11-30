@@ -1,3 +1,4 @@
+import { exportLibrary } from "./test-utils";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { writeFile, readFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -6,7 +7,6 @@ import { pipeline } from "node:stream/promises";
 import { createWriteStream } from "node:fs";
 import { ZipFile } from "yazl";
 import {
-  exportLibrary,
   inspectArchive,
   applyArchive,
   planArchiveTags,

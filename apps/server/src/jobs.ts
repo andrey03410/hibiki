@@ -2,7 +2,7 @@ import { copyComposition, setVisual } from "./visuals";
 import { existingVisualUpload, type VisualUpload } from "./visual-upload";
 import { discardReservation } from "./storage-writer";
 import { ownerAccess, requireHeavy, release, retain, reserve, kanameEnabled, startHeavyStorage, finishHeavyStorage } from "./kaname";
-import { MAX_ARCHIVE_UPLOAD_BYTES } from "./upload-policy";
+import { ensureFreeSpace, freeStorageBytes, MAX_ARCHIVE_UPLOAD_BYTES } from "./upload-policy";
 import { createHash, randomUUID } from "node:crypto";
 import { copyFile, rename, readdir, mkdir, realpath, rm, lstat } from "node:fs/promises";
 import path from "node:path";
@@ -30,11 +30,15 @@ import {
   applyArchive,
   planArchiveTags,
   archiveRequiresBrowser,
-  exportLibrary,
+  buildExportPlan,
   fileChecksum,
   inspectArchive,
+  mappedId,
 } from "./portability.js";
 
+import { estimateExport, exportInputSchema, resolveExport, type ExportOptions } from "./backup-options";
+import { readExportPlan, removeExportPlan, saveExportPlan } from "./export-plans";
+import { StreamBackups } from "./stream-backups";
 import { ImportArchives, applications, lockPreview, MAX_ATTEMPTS } from "./import-archives";
 
 const LEASE_MS = 30_000;
@@ -50,11 +54,7 @@ const schemas = {
     itemId: z.string().min(1).max(256),
     mode: z.enum(["audio", "video"]).optional(),
   }).strict(),
-  export: z.object({
-    includeFiles: z.boolean().default(false),
-    includeNotes: z.boolean().optional(),
-    includeHistorySummary: z.boolean().optional(),
-  }).strict(),
+  export: exportInputSchema,
   import: z
     .object({ archivePath: z.string().min(1), apply: z.boolean().optional() })
     .strict(),
@@ -86,6 +86,7 @@ export class JobsService {
   private archives: ImportArchives;
   private nextArchiveRecovery = 0;
   private sharing: ShareService;
+  readonly streamBackups: StreamBackups;
   constructor(
     public db: Db,
     public library: LibraryService,
@@ -93,6 +94,7 @@ export class JobsService {
   ) {
     this.archives = new ImportArchives(db, storageRoot);
     this.sharing = new ShareService(db, library);
+    this.streamBackups = new StreamBackups(db, library, storageRoot);
   }
   async backfillPlayback(signal?: AbortSignal) {
     let after: string | undefined;
@@ -131,6 +133,9 @@ export class JobsService {
       where: { id, ownerId, ...(browser ? {} : { browserOnly: false }) },
     });
     invariant(row, 404, "job_not_found", "Задание не найдено");
+    if (!browser && row.kind === "export" && asObject(row.resultJson).privateData)
+      invariant((await this.library.getSettings(ownerId)).agentPrivateBackups === true,
+        403, "browser_only", "Включите агенту доступ к личным копиям в разделе «Перенос»");
     return row;
   }
   async createVisualSource(ownerId: string, itemId: string, input: {
@@ -214,14 +219,15 @@ export class JobsService {
     const access = await ownerAccess(this.db, ownerId);
     if (kind === "youtube-download") requireHeavy(access);
     invariant(Object.hasOwn(schemas, kind), 400, "job_kind", "Неизвестный тип задания");
-    const parsed = schemas[kind as Kind].parse(input) as Record<string, any>;
+    let parsed = schemas[kind as Kind].parse(input) as Record<string, any>;
+    if (kind === "export") parsed = await resolveExport(this.db, this.library, ownerId, parsed, browser);
     if (kind === "shared-copy") {
       const source = await this.sharing.copySource(ownerId, parsed.itemId);
       if (source.provider === "youtube") requireHeavy(access);
     }
-    const privateExport = kind === "export" && Boolean(parsed.includeNotes || parsed.includeHistorySummary);
-    invariant(!privateExport || browser, 403, "browser_only", "Личные данные экспортируются только из браузера");
-    const browserOnly = privateExport || (browser && kind === "import");
+    const privateExport = kind === "export" && Boolean(parsed.includeNotes || parsed.includeAnalytics);
+    const browserOnly = browser && (kind === "import" || (privateExport
+      && (await this.library.getSettings(ownerId)).agentPrivateBackups !== true));
     if (kind === "youtube-import") parsed.url = normalizeYoutubeUrl(parsed.url);
     if (
       (kind === "youtube-download" || kind === "youtube-refresh") &&
@@ -267,7 +273,10 @@ export class JobsService {
         archiveHold = await reserve(this.db, ownerId, uploadHold ? 0 : stat.size, access, uploadHold ?? randomUUID(), staged);
         await mkdir(directory, { recursive: true });
         if (uploadHold) await rename(archive, staged);
-        else await copyFile(archive, staged);
+        else {
+          await ensureFreeSpace(this.storageRoot, stat.size);
+          await copyFile(archive, staged);
+        }
         parsed.archivePath = staged;
         delete parsed.apply;
       }
@@ -276,7 +285,9 @@ export class JobsService {
           await tx.kanameStorage.update({ where: { id: archiveHold, ownerId }, data: { id: "job-" + id } });
           await retain(tx, "job-" + id);
         }
-        return tx.job.create({ data: { id, ownerId, kind, browserOnly, inputJson: JSON.stringify(parsed) } });
+        return tx.job.create({ data: { id, ownerId, kind, browserOnly, inputJson: JSON.stringify(parsed),
+          ...(parsed.privateDataExcluded && { resultJson: JSON.stringify({ privateDataExcluded: true }) }),
+        } });
       }));
     } catch (error) {
       if (kind === "import")
@@ -314,6 +325,9 @@ export class JobsService {
     const access = await ownerAccess(this.db, ownerId);
     if (job.kind === "youtube-download") requireHeavy(access);
     invariant(job.kind !== "visual-attach", 409, "visual_upload_required", "Для новой попытки загрузите видеоряд ещё раз");
+    const input = asObject(job.inputJson);
+    invariant(job.kind !== "import" || !input.streamed || input.apply || input.archivePath,
+      409, "import_upload_required", "Для новой попытки загрузите архив ещё раз");
     invariant(
       ["failed", "cancelled"].includes(job.state),
       409,
@@ -337,13 +351,18 @@ export class JobsService {
     });
     return this.get(ownerId, id, browser);
   }
-  async applyImport(ownerId: string, previewJobId: string, browser = false): Promise<JobDto> {
+  async applyImport(ownerId: string, previewJobId: string, browser = false, createPlaylist = true): Promise<JobDto> {
     return jobDto(await this.db.$transaction(async tx => {
       await lockPreview(tx, ownerId, previewJobId);
       const preview = await tx.job.findFirst({ where: { ownerId, id: previewJobId, ...(browser ? {} : { browserOnly: false }) } });
       invariant(preview, 404, "job_not_found", "Задание не найдено");
       const input = asObject(preview.inputJson);
       const result = asObject(preview.resultJson);
+      if (!browser && result.requiresPrivateAccess) {
+        const settings = await tx.setting.findUnique({ where: { userId: ownerId } });
+        invariant(asObject(settings?.json ?? null).agentPrivateBackups === true, 403, "browser_only",
+          "Архив с личными данными доступен в браузере. Чтобы применить его агентом, включите доступ в разделе «Перенос»");
+      }
       invariant(preview.kind === "import" && preview.state === "done" && !input.apply &&
         result.preview?.canApply && result.archiveHash, 409, "import_preview_required", "Нужен завершённый безопасный предпросмотр");
       const jobs = await applications(tx, ownerId, previewJobId);
@@ -352,15 +371,44 @@ export class JobsService {
       if (existing) return tx.job.findUniqueOrThrow({ where: { id: existing.id } });
       return tx.job.create({ data: {
         id: randomUUID(), ownerId, kind: "import", browserOnly: preview.browserOnly,
-        inputJson: JSON.stringify({ archivePath: input.archivePath, apply: true, previewJobId, archiveHash: result.archiveHash }),
+        inputJson: JSON.stringify({ archivePath: input.archivePath, streamed: input.streamed,
+          apply: true, previewJobId, archiveHash: result.archiveHash, createPlaylist }),
       } });
     }));
+  }
+  async importLocalArchive(ownerId: string, archivePath: string) {
+    await ownerAccess(this.db, ownerId);
+    await ensureFreeSpace(this.storageRoot);
+    return jobDto(await this.db.job.create({ data: {
+      id: randomUUID(), ownerId, kind: "import", inputJson: JSON.stringify({ streamed: true, archivePath }),
+    } }));
   }
   archiveCleanupPreview(ownerId: string) {
     return this.archives.estimate(ownerId);
   }
   cleanupArchives(ownerId: string) {
     return this.archives.cleanup(ownerId);
+  }
+  async estimateExport(ownerId: string, input: z.infer<typeof exportInputSchema>, browser = false, offset = 0) {
+    return estimateExport(this.db, ownerId, await resolveExport(this.db, this.library, ownerId, input, browser), offset);
+  }
+  async exportDownload(ownerId: string, id: string, browser = false) {
+    const job = await this.owned(ownerId, id, browser);
+    invariant(job.kind === "export" && job.state === "done", 409, "export_not_ready", "Экспорт ещё не готов");
+    const result = asObject(job.resultJson);
+    invariant(!result.replacedBy, 410, "export_replaced", "Создана новая копия: " + result.replacedBy);
+    invariant(!result.expired && !result.invalid && (!result.expiresAt || new Date(result.expiresAt) > new Date()),
+      410, "export_expired", "Копия больше недоступна. Создайте её заново");
+    if (!result.exportPlan)
+      return { legacy: await this.exportPath(ownerId, id, browser) } as const;
+    try {
+      const plan = await readExportPlan(this.storageRoot, id, job.attempt, result.planCreatedAt);
+      return { plan, fileName: String(result.fileName), etag: `"${id}-${job.attempt}"` } as const;
+    } catch (error) {
+      await this.db.job.updateMany({ where: { id: job.id, resultJson: job.resultJson },
+        data: { resultJson: JSON.stringify({ ...result, invalid: true }) } });
+      throw error;
+    }
   }
   async exportPath(ownerId: string, id: string, browser = false): Promise<string> {
     const job = await this.owned(ownerId, id, browser);
@@ -370,7 +418,9 @@ export class JobsService {
       "export_not_ready",
       "Экспорт ещё не готов",
     );
-    return path.join(this.directory(id), asObject(job.resultJson).exportAttempt ? `export-${job.attempt}` : "", "library.hibiki.zip");
+    const result = asObject(job.resultJson);
+    invariant(!result.exportPlan, 409, "export_streamed", "Копия доступна по ссылке задания");
+    return path.join(this.directory(id), result.exportAttempt ? `export-${job.attempt}` : "", "library.hibiki.zip");
   }
   private directory(id: string) {
     return path.join(this.storageRoot, "jobs", id);
@@ -386,10 +436,22 @@ export class JobsService {
       this.nextArchiveRecovery = now.getTime() + 60_000;
       await this.archives.cleanup();
       await this.recoverVisualInputs();
+      await this.streamBackups.expire();
+      const expired = await this.db.$queryRaw<Array<{id: string; attempt: number}>>`
+        SELECT id, attempt FROM Job WHERE kind='export' AND state='done'
+          AND json_extract(resultJson,'$.exportPlan')=1 AND json_extract(resultJson,'$.retired') IS NOT 1
+          AND (json_extract(resultJson,'$.expiresAt') <= ${now.toISOString()}
+            OR json_extract(resultJson,'$.replacedBy') IS NOT NULL OR json_extract(resultJson,'$.invalid')=1)`;
+      for (const plan of expired) {
+        await removeExportPlan(this.storageRoot, plan.id, plan.attempt);
+        await this.db.$executeRaw`UPDATE Job SET resultJson=json_set(resultJson,'$.retired',1,'$.expired',1)
+          WHERE id=${plan.id} AND attempt=${plan.attempt}`;
+      }
     }
     await this.db.job.updateMany({
       where: {
         cancelRequested: false,
+        AND: [{ OR: [{ archiveState: null }, { archiveState: { notIn: ["uploading", "stream-expiring"] } }] }],
         OR: [
           { state: "queued" },
           { state: "running", leaseUntil: { lte: now } },
@@ -405,6 +467,7 @@ export class JobsService {
     await this.db.job.updateMany({
       where: {
         cancelRequested: true,
+        AND: [{ OR: [{ archiveState: null }, { archiveState: { notIn: ["uploading", "stream-expiring"] } }] }],
         OR: [
           { state: "queued" },
           { state: "running", leaseUntil: { lte: now } },
@@ -416,6 +479,7 @@ export class JobsService {
       where: {
         cancelRequested: false,
         attempt: { lt: MAX_ATTEMPTS },
+        AND: [{ OR: [{ archiveState: null }, { archiveState: { notIn: ["uploading", "stream-expiring"] } }] }],
         OR: [
           { state: "queued" },
           { state: "running", leaseUntil: { lte: now } },
@@ -518,37 +582,48 @@ export class JobsService {
         throw new Error("Lease задания утрачен");
       }
     };
+    let exportPublished = false;
     const discardUnpublishedExport = async () => {
-      if (job.kind === "export") {
-        const hold = `export-work-${job.id}-${job.attempt}`;
-        if (await this.db.kanameStorage.findUnique({ where: { id: hold } })) {
-          await rm(path.join(this.directory(job.id), `export-${job.attempt}`), { recursive: true, force: true });
-          await release(this.db, hold);
-        }
-      }
+      if (job.kind === "export" && !exportPublished)
+        await removeExportPlan(this.storageRoot, job.id, job.attempt);
     };
     try {
       if (job.kind !== "visual-set" && job.kind !== "visual-attach") await mkdir(this.directory(job.id), { recursive: true });
       const result = await this.execute(job, controller.signal, save);
       controller.signal.throwIfAborted();
       const previewId: string | undefined = job.kind === "import" ? asObject(job.inputJson).previewJobId : undefined;
-      await this.db.$transaction(async tx => {
+      const retired = await this.db.$transaction(async tx => {
         const finished = await tx.job.updateMany({
           where: { id: job.id, state: "running", attempt: job.attempt, cancelRequested: false, leaseUntil: { gt: new Date() } },
           data: { state: "done", leaseUntil: null, progress: 1, resultJson: JSON.stringify(result), error: null },
         });
+        const retired: Array<{id: string; attempt: number}> = [];
         if (finished.count && job.kind === "export") {
-          const id = "export-" + job.id;
-          await tx.kanameStorage.update({
-            where: { id: `export-work-${job.id}-${job.attempt}`, ownerId: job.ownerId }, data: { id },
-          });
-          await retain(tx, id);
+          const key = (result as { planKey: string }).planKey;
+          const newer = await tx.$queryRaw<Array<{id: string}>>`
+            SELECT id FROM Job WHERE ownerId=${job.ownerId} AND kind='export' AND state='done' AND id<>${job.id}
+              AND (createdAt>${job.createdAt.toISOString()} OR (createdAt=${job.createdAt.toISOString()} AND id>${job.id}))
+              AND json_extract(resultJson,'$.planKey')=${key} AND json_extract(resultJson,'$.replacedBy') IS NULL
+            ORDER BY createdAt DESC,id DESC LIMIT 1`;
+          if (newer.length) {
+            await tx.$executeRaw`UPDATE Job SET resultJson=json_set(resultJson,'$.replacedBy',${newer[0].id}) WHERE id=${job.id}`;
+            retired.push(job);
+          } else {
+            retired.push(...await tx.$queryRaw<Array<{id: string; attempt: number}>>`
+              UPDATE Job SET resultJson=json_set(resultJson,'$.replacedBy',${job.id})
+              WHERE ownerId=${job.ownerId} AND kind='export' AND state='done' AND id<>${job.id}
+                AND json_extract(resultJson,'$.planKey')=${key} AND json_extract(resultJson,'$.replacedBy') IS NULL
+              RETURNING id,attempt`);
+          }
         }
         if (finished.count && previewId) await tx.job.updateMany({
           where: { id: previewId, ownerId: job.ownerId, archiveState: null },
           data: { archiveState: "pending" },
         });
+        return { retired, published: finished.count > 0 };
       });
+      exportPublished = retired.published;
+      for (const plan of retired.retired) await removeExportPlan(this.storageRoot, plan.id, plan.attempt);
       await discardUnpublishedExport();
       if (previewId) await this.archives.remove({ ownerId: job.ownerId, id: previewId }, true);
     } catch (error) {
@@ -792,33 +867,36 @@ export class JobsService {
       let writing = false;
       let progressError: unknown;
       let progressWrite = Promise.resolve();
+      const space = new AbortController();
       try {
+        const available = await freeStorageBytes(this.storageRoot);
+        invariant(available > 0n, 507, "insufficient_disk_space", "На сервере недостаточно свободного места для загрузки");
+        // Downloaded streams and the merged file can coexist until post-processing finishes.
+        const maxBytes = Math.max(1, Math.min(4 * 1024 ** 3, Math.floor(Number(available) / 3)));
         await startHeavyStorage(this.db, job.ownerId, access, downloadHold, temporary);
         const file = await downloadYoutube(
           externalId,
           input.mode ?? "video",
           temporary,
-          signal,
+          AbortSignal.any([signal, space.signal]),
           (value) => {
             progress = value;
             if (Date.now() - lastWrite >= 1000 && !writing) {
               lastWrite = Date.now();
               writing = true;
-              progressWrite = save(
-                { itemId, downloadProgress: value },
-                0,
-                1,
-                value * 0.9,
-              )
+              progressWrite = ensureFreeSpace(this.storageRoot)
+                .then(() => save({ itemId, downloadProgress: value }, 0, 1, value * 0.9))
                 .catch((error) => {
                   progressError = error;
+                  space.abort(error);
                 })
                 .finally(() => {
                   writing = false;
                 });
             }
           },
-        );
+          maxBytes,
+        ).catch(error => { throw progressError ?? error; });
         await finishHeavyStorage(this.db, job.ownerId, downloadHold, temporary);
         await progressWrite;
         if (progressError) throw progressError;
@@ -843,29 +921,43 @@ export class JobsService {
       }
     }
     if (job.kind === "export") {
-      // Old workers wrote directly in the job directory. New attempts have
-      // separate files and charges even if a paused worker outlives its lease.
       for (const name of await readdir(this.directory(job.id))) {
-        if (name === "library.hibiki.zip" || (name.startsWith("library.hibiki.zip.") && name.endsWith(".part"))) {
-          await rm(path.join(this.directory(job.id), name));
-        }
+        const match = /^export-(\d+)$/.exec(name);
+        if (match && Number(match[1]) < job.attempt)
+          await removeExportPlan(this.storageRoot, job.id, Number(match[1]));
       }
-      await this.db.$executeRaw`DELETE FROM KanameStorage WHERE id = ${"export-" + job.id} AND ownerId = ${job.ownerId}
-        AND EXISTS (SELECT 1 FROM Job WHERE id = ${job.id} AND state = 'running' AND attempt = ${job.attempt})`;
-      const id = `export-work-${job.id}-${job.attempt}`;
-      const directory = path.join(this.directory(job.id), `export-${job.attempt}`);
-      const output = await exportLibrary(this.db, job.ownerId, this.storageRoot, path.join(directory, "library.hibiki.zip"), {
-        includeFiles: input.includeFiles,
-        storage: { id, access },
-        includeNotes: job.browserOnly && input.includeNotes,
-        includeHistorySummary: job.browserOnly && input.includeHistorySummary,
-        signal,
+      const options = input as ExportOptions;
+      const mode = options.mode ?? (input.includeFiles ? "full" : "light");
+      const privateAllowed = job.browserOnly || (await this.library.getSettings(job.ownerId)).agentPrivateBackups === true;
+      const notes = privateAllowed && !!options.includeNotes;
+      const analytics = privateAllowed && !!(options.includeAnalytics ?? input.includeHistorySummary);
+      const privateDataExcluded = options.privateDataExcluded || (!privateAllowed && !!(options.includeNotes || options.includeAnalytics));
+      let lastUpdate = Date.now();
+      const { entries, createdAt, login, report } = await buildExportPlan(this.db, job.ownerId, this.storageRoot, {
+        mode, selection: options.selection, title: options.title,
+        includeFiles: mode !== "light", includeNotes: notes, includeHistorySummary: analytics, signal,
+        onFile: async (completed, total) => {
+          if (Date.now() - lastUpdate < 1000) return;
+          lastUpdate = Date.now();
+          await save({ privateDataExcluded }, completed, total);
+        },
       });
-      const result = { ...output, exportAttempt: job.attempt };
+      const bytes = await saveExportPlan(this.storageRoot, job.id, job.attempt, createdAt, entries);
+      const name = (mode === "share" ? options.title || "Подборка" : login)
+        .normalize("NFC").replace(/[^\p{L}\p{N}-]+/gu, "-").slice(0, 80) || "hibiki";
+      const fileName = `hibiki-${mode}-${name}-${createdAt.slice(0, 10)}.zip`;
+      const result = {
+        ...report, bytes, fileName, exportPlan: true, planCreatedAt: createdAt, planKey: options.selectionKey ?? mode,
+        expiresAt: new Date(Date.parse(createdAt) + 7 * 86400_000).toISOString(), resumable: true,
+        ...(notes || analytics ? { privateData: true } : {}),
+        ...(privateDataExcluded ? { privateDataExcluded: true } : {}),
+      };
       await save(result, 1, 1);
       return result;
     }
     if (job.kind === "import") {
+      if (input.streamed && !input.apply)
+        return this.streamBackups.local(job.ownerId, job.id, job.browserOnly, input.archivePath, signal);
       if (input.apply) {
         const preview = await this.owned(job.ownerId, input.previewJobId, job.browserOnly);
         invariant(
@@ -876,7 +968,7 @@ export class JobsService {
           "import_preview_required",
           "Предпросмотр больше не доступен",
         );
-        invariant(
+        if (!input.streamed) invariant(
           (await fileChecksum(input.archivePath, signal)) === input.archiveHash,
           409,
           "archive_changed",
@@ -889,17 +981,19 @@ export class JobsService {
       );
       const inspectionHold = `inspection-${job.id}-${job.attempt}`;
       try {
-        const checked = await inspectArchive(
-          input.archivePath,
-          workDir,
-          signal,
-          async bytes => { await reserve(this.db, job.ownerId, bytes, access, inspectionHold, workDir); },
-        );
-        invariant(job.browserOnly || !archiveRequiresBrowser(checked.manifest),
+        const checked = input.streamed
+          ? await this.streamBackups.read(job.ownerId, input.previewJobId, job.browserOnly, signal)
+          : await inspectArchive(input.archivePath, workDir, signal, async bytes => {
+            await ensureFreeSpace(this.storageRoot, bytes);
+            await reserve(this.db, job.ownerId, bytes, access, inspectionHold, workDir);
+          });
+        if (input.apply) invariant(checked.archiveHash === input.archiveHash, 409, "archive_changed", "Архив изменился после предпросмотра");
+        invariant(job.browserOnly || (await this.library.getSettings(job.ownerId)).agentPrivateBackups === true || !archiveRequiresBrowser(checked.manifest),
           403, "browser_only", "Архив с личными данными или правилами истории импортируется только из браузера");
         if (!input.apply) {
           const existing = await this.library.snapshot(job.ownerId, false, undefined, false);
           const identities = new Map<string, (typeof existing.items)[number]>();
+          const existingById = new Map(existing.items.map(item => [item.id, item]));
           for (const item of existing.items)
             for (const source of item.sources) {
               if (source.provider === "youtube" && source.externalId)
@@ -919,6 +1013,8 @@ export class JobsService {
                 .map((source) => identities.get(`youtube:${source.externalId}`))
                 .filter(Boolean),
             );
+            const mapped = existingById.get(mappedId(job.ownerId, checked.manifest.origin, "item", item.id));
+            if (mapped) matched.add(mapped);
             if (matched.size > 1) {
               checked.preview.canApply = false;
               checked.preview.issues.push(
@@ -970,7 +1066,8 @@ export class JobsService {
           this.storageRoot,
           checked,
           signal,
-          inspectionHold,
+          input.streamed ? "stream-" + input.previewJobId : inspectionHold,
+          input.createPlaylist !== false,
         );
         await save(applied, 1, 1);
         return applied;

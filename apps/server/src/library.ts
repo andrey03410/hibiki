@@ -1,3 +1,4 @@
+import { ensureFreeSpace } from "./upload-policy";
 import { canRunHeavy, ownerAccess, checkItems, startHeavyStorage, finishHeavyStorage, requireHeavy, moveReservedFile, reserve, release } from "./kaname";
 import { discardReservation, lockStorage, recoverWriters } from "./storage-writer";
 import { randomUUID } from "node:crypto";
@@ -393,10 +394,10 @@ export class LibraryService {
     browserJobs = false,
     onInvalidPlaylist?: (id: string) => void,
   ): Promise<LibraryDto> {
-    const [items, tags, playlistRows, jobs] = await Promise.all([
+    const [identities, tags, playlistRows, jobs] = await Promise.all([
       db.item.findMany({
         where: { ownerId },
-        include: ownedItemInclude(ownerId),
+        select: { id: true },
         orderBy: { createdAt: "desc" },
       }),
       listTags(db, ownerId, true),
@@ -411,6 +412,16 @@ export class LibraryService {
         take: 50,
       }),
     ]);
+    const items: ItemDto[] = [];
+    for (let start = 0; start < identities.length; start += 150) {
+      const ids = identities.slice(start, start + 150).map(item => item.id);
+      const rows = await db.item.findMany({ where: { ownerId, id: { in: ids } }, include: ownedItemInclude(ownerId) });
+      const byId = new Map(rows.map(item => [item.id, item]));
+      for (const id of ids) {
+        const item = byId.get(id);
+        if (item) items.push(itemDto(item));
+      }
+    }
     const playlists: PlaylistDto[] = [];
     for (const row of playlistRows) {
       try {
@@ -421,7 +432,7 @@ export class LibraryService {
       }
     }
     return {
-      items: items.map(itemDto),
+      items,
       tags,
       playlists,
       jobs: jobs.map(jobDto),
@@ -551,7 +562,10 @@ export class LibraryService {
     const reservation = randomUUID();
     let committed = false;
     try {
-      if (!media.browserCompatible) await startHeavyStorage(this.db, ownerId, access, playbackHold, workDir);
+      if (!media.browserCompatible) {
+        await ensureFreeSpace(this.storageRoot, media.bytes);
+        await startHeavyStorage(this.db, ownerId, access, playbackHold, workDir);
+      }
       const prepared = await preparePlayback(filePath, media, workDir, { signal: options.signal });
       if (prepared) await finishHeavyStorage(this.db, ownerId, playbackHold, workDir);
       const candidates = [{ path: filePath, media }, ...(prepared ? [prepared] : [])];
@@ -575,7 +589,10 @@ export class LibraryService {
           })));
         }
         staged.set(info.hash, await stageMediaCopy(this.storageRoot, ownerId, info.hash, info.ext, candidate.path,
-          info.bytes, (paths, bytes) => reserve(this.db, ownerId, bytes, access, reservation, paths),
+          info.bytes, async (paths, bytes) => {
+            if (bytes > 0) await ensureFreeSpace(this.storageRoot, bytes);
+            return reserve(this.db, ownerId, bytes, access, reservation, paths);
+          },
           move ? rename => moveReservedFile(this.db, ownerId, info.bytes, transferred!, reservation, rename) : undefined));
       }
       access = await ownerAccess(this.db, ownerId);
