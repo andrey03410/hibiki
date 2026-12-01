@@ -17,6 +17,15 @@ export const SIGNED_URL_MAX_SECONDS = 86_400;
 /** Clock skew tolerated between Hibiki and a service when it signs a link for 24 hours. */
 const SIGNATURE_SKEW_SECONDS = 60;
 
+/** Each ignored key is reported once per process, by variable name only. */
+const warned = new Set<string>();
+function ignored(name: string, reason: string) {
+  const key = name + "\n" + reason;
+  if (warned.has(key)) return;
+  warned.add(key);
+  console.warn(`consumer_token_ignored: ${name} не принят — ${reason}`);
+}
+
 function capitalized(id: string) {
   return id.charAt(0).toUpperCase() + id.slice(1);
 }
@@ -28,7 +37,9 @@ export function consumers(): Consumer[] {
   const list: Consumer[] = [];
   for (const [name, token] of Object.entries(process.env)) {
     const match = /^CONSUMER_([A-Z][A-Z0-9_]*)_TOKEN$/.exec(name);
-    if (!match || !token || token.length < MIN_CONSUMER_TOKEN || kaname.has(token)) continue;
+    if (!match || !token) continue;
+    if (token.length < MIN_CONSUMER_TOKEN) { ignored(name, `ключ короче ${MIN_CONSUMER_TOKEN} символов`); continue; }
+    if (kaname.has(token)) { ignored(name, "ключ совпадает с одним из KANAME_*"); continue; }
     const id = match[1]!.toLowerCase().replaceAll("_", "-");
     if (!/^[a-z][a-z0-9-]*$/.test(id)) continue;
     const title = process.env[`CONSUMER_${match[1]}_TITLE`]?.trim() || capitalized(id);

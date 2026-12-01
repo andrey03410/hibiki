@@ -9,7 +9,7 @@ import { invariant } from "./errors";
 import { canRunHeavy } from "./kaname";
 import { McpMediaPages } from "./library-pages";
 import { consumerItems, consumerTag } from "./consumer-library";
-import { authenticateConsumer, CONSUMER_PREFIX, consumerUser, SIGNED_URL_MAX_SECONDS, verifyFileSignature } from "./consumers";
+import { authenticateConsumer, CONSUMER_PREFIX, consumers, consumerUser, SIGNED_URL_MAX_SECONDS, verifyFileSignature } from "./consumers";
 import { storagePath } from "./media";
 import { sendMediaFile } from "./media-response";
 
@@ -28,6 +28,8 @@ const searchInput = librarySearchSchema.partial().extend({
 export function registerConsumerRoutes(app: FastifyInstance, s: Services, artwork: ArtworkService) {
   const pages = new McpMediaPages();
   const { db } = s;
+  // Reports misconfigured CONSUMER_<ID>_TOKEN at startup; requests read the keys again.
+  consumers();
   async function caller(request: FastifyRequest, reply: FastifyReply) {
     reply.header("cache-control", "no-store");
     const consumer = authenticateConsumer(request.headers.authorization);

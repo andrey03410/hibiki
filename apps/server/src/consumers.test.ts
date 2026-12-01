@@ -21,6 +21,22 @@ describe("consumer keys", () => {
     expect(consumerById("short")).toBeUndefined();
   });
 
+  it("warns once about an ignored key without printing it", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      vi.stubEnv("CONSUMER_TINY_TOKEN", "short-secret-value");
+      vi.stubEnv("CONSUMER_TWIN_TOKEN", KEY);
+      vi.stubEnv("KANAME_REPORT_TOKEN", KEY);
+      consumers();
+      consumers();
+      const lines = warn.mock.calls.map(call => call.join(" "));
+      expect(lines.filter(line => line.includes("CONSUMER_TINY_TOKEN"))).toHaveLength(1);
+      expect(lines.filter(line => line.includes("CONSUMER_TWIN_TOKEN"))).toHaveLength(1);
+      expect(lines.join("\n")).not.toContain("short-secret-value");
+      expect(lines.join("\n")).not.toContain(KEY);
+    } finally { warn.mockRestore(); }
+  });
+
   it("accepts only a configured key and never a Kaname key", () => {
     vi.stubEnv("CONSUMER_DOUGA_TOKEN", KEY);
     expect(authenticateConsumer("Bearer " + KEY).id).toBe("douga");
