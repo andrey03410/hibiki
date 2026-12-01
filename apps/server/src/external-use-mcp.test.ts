@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { join } from "node:path";
+import { writeFile } from "node:fs/promises";
 import { proposeReplacement } from "./replacement";
+import { wav } from "./test-utils";
 import { consumerFixture, type ConsumerFixture } from "./consumer-test-utils";
 
 let f: ConsumerFixture;
@@ -37,6 +40,9 @@ it("refuses changes of used records with the list and carries them out with one 
     url: "https://douga.example/p/p1", state: "published",
   });
   expect(await f.db.item.count({ where: { ownerId: f.userId } })).toBe(3);
+  const extra = join(f.root, "extra.wav");
+  await writeFile(extra, wav(7));
+  await f.library.importLocal(f.userId, extra, { itemId: f.song.id });
 
   for (const [name, args] of [
     ["media_delete", { itemId: f.song.id }],
@@ -51,6 +57,11 @@ it("refuses changes of used records with the list and carries them out with one 
     const result = await call(name, args);
     expect([name, result.error?.code]).toEqual([name, "external_use"]);
   }
+  // Choosing the source that already plays changes nothing, so nothing is asked.
+  const playing = (await f.db.item.findUniqueOrThrow({ where: { id: f.clip.id } })).preferredSourceId
+    ?? (await call("media_replace_source", { itemId: f.clip.id, sourceId: f.clip.sources[0]!.id, acknowledgeExternalUse: true })).sourceId;
+  expect(await call("media_replace_sources", { changes: [{ itemId: f.clip.id, sourceId: playing }] }))
+    .toMatchObject({ applied: [{ itemId: f.clip.id, sourceId: playing }] });
   const proposal = await proposeReplacement(f.db, f.userId, f.song.id, "https://youtu.be/dQw4w9WgXcQ", "Полная версия");
   expect((await call("media_proposal_apply", { itemId: f.song.id, proposalId: proposal.id })).error.code).toBe("external_use");
   // Keeping the old file next to a new one does not change what the service plays.

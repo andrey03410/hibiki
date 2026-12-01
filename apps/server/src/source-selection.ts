@@ -91,7 +91,8 @@ export async function replaceSource(
         select: { preferredSourceId: true, kind: true, duration: true, visualRevision:true,visual:{select:{itemId:true}} },
       });
       invariant(item, 404, "item_not_found", "Медиа не найдено");
-      await guardExternalUse(tx, ownerId, { itemIds: [itemId] }, target.acknowledgeExternalUse);
+      // Asked only before a real change, after the change itself has been validated.
+      const guard = () => guardExternalUse(tx, ownerId, { itemIds: [itemId] }, target.acknowledgeExternalUse);
       invariant(!item.visual || target.clearVisualRevision !== undefined,409,"visual_attached",
         "У записи есть видеоряд. Для снятия и замены укажите clearVisualRevision с текущей ревизией.");
       invariant(target.clearVisualRevision === undefined || target.clearVisualRevision === item.visualRevision,
@@ -100,6 +101,7 @@ export async function replaceSource(
       const source = target.sourceId && (await tx.source.findFirst({ where: { id: target.sourceId, ownerId } }));
       invariant(!target.sourceId || source, 404, "source_not_found", "Источник не найден");
       if (source && source.provider === "local") {
+        if (!(source.itemId === itemId && source.id === item.preferredSourceId)) await guard();
         const result = await useLocalSource(tx, ownerId, itemId, source.id, root);
         await detach();
         await supersedeDownloads(tx, ownerId, itemId);
@@ -115,6 +117,7 @@ export async function replaceSource(
       const saved: string | undefined = receipt?.metadataJson && JSON.parse(receipt.metadataJson).sourceId;
       if (saved) {
         try {
+          if (saved !== item.preferredSourceId) await guard();
           const result = await useLocalSource(tx, ownerId, itemId, saved, root);
           await detach();
           await supersedeDownloads(tx, ownerId, itemId);
@@ -138,6 +141,7 @@ export async function replaceSource(
           if (job && !(job.attempt >= 3 && ["failed", "cancelled"].includes(job.state)))
             return { status: job.state, itemId, jobId: job.id };
         }
+        await guard();
         await supersedeDownloads(tx, ownerId, itemId);
         const id = randomUUID();
         await tx.sourceProposal.create({
@@ -178,6 +182,7 @@ export async function replaceSource(
         "source_changed",
         "Источник записи изменился",
       );
+      await guard();
       await detach();
       const sourceId = await attachYoutube(tx, ownerId, itemId, url, verified.preview);
       const duration = verified.preview.duration;
@@ -208,7 +213,23 @@ export async function applyLocalSources(
   acknowledgeExternalUse = false,
 ) {
   const results = await db.$transaction(async (tx) => {
-    await guardExternalUse(tx, ownerId, { itemIds: changes.map(change => change.itemId) }, acknowledgeExternalUse);
+    // Validate every change first; then ask once for the records whose main source really changes.
+    const changing: string[] = [];
+    for (const change of changes) {
+      const item = await tx.item.findFirst({
+        where: { id: change.itemId, ownerId },
+        select: { preferredSourceId: true, visualRevision: true, visual: { select: { itemId: true } } },
+      });
+      invariant(item, 404, "item_not_found", `Медиа ${change.itemId} не найдено`);
+      invariant(!item.visual || change.clearVisualRevision !== undefined, 409, "visual_attached",
+        `У записи ${change.itemId} есть видеоряд. Для снятия и замены укажите clearVisualRevision.`);
+      invariant(change.clearVisualRevision === undefined || change.clearVisualRevision === item.visualRevision,
+        409, "visual_revision_conflict", `Видеоряд записи ${change.itemId} изменился.`);
+      const source = await tx.source.findFirst({ where: { id: change.sourceId, ownerId, provider: "local" } });
+      invariant(source, 404, "source_not_found", `Локальный источник ${change.sourceId} не найден`);
+      if (!(source.itemId === change.itemId && source.id === item.preferredSourceId)) changing.push(change.itemId);
+    }
+    if (changing.length) await guardExternalUse(tx, ownerId, { itemIds: changing }, acknowledgeExternalUse);
     const applied = [];
     for (const change of changes) {
       const item = await tx.item.findFirst({

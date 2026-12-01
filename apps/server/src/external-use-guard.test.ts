@@ -86,6 +86,26 @@ describe("warning before changes of used records", () => {
     expect((await f.db.item.findUniqueOrThrow({ where: { id: f.song.id } })).preferredSourceId).toBe(old.id);
   });
 
+  it("asks only after the change itself is valid and not for a no-op", async () => {
+    const only = f.song.sources[0]!;
+    await replaceSource(f.db, f.root, f.userId, f.song.id, { sourceId: only.id });
+    await use([{ itemId: f.song.id, fileId: only.fileId }]);
+    const last = await site("DELETE", `/items/${f.song.id}/sources/${only.id}`);
+    expect([last.statusCode, last.json().error.code]).toEqual([409, "last_source"]);
+    expect((await site("DELETE", `/items/${f.song.id}/sources/nope`)).json().error.code).toBe("source_not_found");
+    await expect(replaceSource(f.db, f.root, f.userId, f.song.id, { sourceId: "nope" })).rejects.toMatchObject({ code: "source_not_found" });
+    await expect(applyLocalSources(f.db, f.root, f.userId, [{ itemId: f.song.id, sourceId: "nope" }])).rejects.toMatchObject({ code: "source_not_found" });
+    expect(await replaceSource(f.db, f.root, f.userId, f.song.id, { sourceId: only.id })).toMatchObject({ status: "applied", sourceId: only.id });
+    expect(await applyLocalSources(f.db, f.root, f.userId, [{ itemId: f.song.id, sourceId: only.id }])).toMatchObject([{ sourceId: only.id }]);
+    await site("PUT", `/items/${f.song.id}/visual`, { expectedRevision: 0, visualSourceId: f.clip.sources[0]!.id, acknowledgeExternalUse: true });
+    await expect(replaceSource(f.db, f.root, f.userId, f.song.id, { sourceId: f.plain.sources[0]!.id }))
+      .rejects.toMatchObject({ code: "visual_attached" });
+    await expect(applyLocalSources(f.db, f.root, f.userId, [{ itemId: f.song.id, sourceId: f.plain.sources[0]!.id }]))
+      .rejects.toMatchObject({ code: "visual_attached" });
+    await expect(replaceSource(f.db, f.root, f.userId, f.song.id, { sourceId: f.plain.sources[0]!.id, clearVisualRevision: 1 }))
+      .rejects.toMatchObject({ code: "external_use" });
+  });
+
   it("asks before confirming a proposed file and leaves the proposal pending", async () => {
     await use([{ itemId: f.song.id, fileId: f.song.sources[0]!.fileId }]);
     const staged = await f.app.inject({

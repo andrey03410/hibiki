@@ -326,8 +326,14 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
       for (const change of changes)
         invariant(Boolean(change.url) !== Boolean(change.sourceId), 400, "replacement_target",
           `Для ${change.itemId} укажите один источник: url или sourceId`);
-      // One refusal lists every used record of the batch; each change checks again in its own transaction.
-      await guardExternalUse(s.db, ownerId, { itemIds: changes.map(change => change.itemId) }, acknowledgeExternalUse);
+      // One refusal lists every used record of the batch whose main source would change;
+      // each change validates itself and checks again in its own transaction.
+      const playing = new Map((await s.db.item.findMany({
+        where: { ownerId, id: { in: changes.map(change => change.itemId) } }, select: { id: true, preferredSourceId: true },
+      })).map(row => [row.id, row.preferredSourceId]));
+      await guardExternalUse(s.db, ownerId, {
+        itemIds: changes.filter(change => !change.sourceId || change.sourceId !== playing.get(change.itemId)).map(change => change.itemId),
+      }, acknowledgeExternalUse);
       const sourceIds = changes.flatMap(change => change.sourceId ? [change.sourceId] : []);
       const local = new Set((await s.db.source.findMany({
         where: { ownerId, id: { in: sourceIds }, provider: "local" }, select: { id: true },

@@ -115,8 +115,11 @@ export async function deleteSources(db: Db, root: string, ownerId: string, reque
       where: { ownerId, OR: refs.map(ref => ({ id: ref.sourceId, itemId: ref.itemId })), fileId: { not: null } },
       select: { fileId: true },
     });
+    // The deletion rules refuse first; the warning comes only for a deletion that can happen,
+    // and its refusal rolls the removal back with the transaction.
+    const result = await removeSourcesTx(tx, ownerId, refs);
     await guardExternalUse(tx, ownerId, { fileIds: files.map(file => file.fileId!) }, acknowledgeExternalUse);
-    return removeSourcesTx(tx, ownerId, refs);
+    return result;
   }, { timeout: 120_000 });
   await afterSourceRemoval(db, root, ownerId, result.hashes);
   const { hashes: _, kept: __, ...summary } = result;
