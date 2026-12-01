@@ -8,7 +8,9 @@ import { invariant } from "./errors";
 import { canRunHeavy } from "./kaname";
 import { McpMediaPages } from "./library-pages";
 import { consumerItems, consumerTag } from "./consumer-library";
-import { authenticateConsumer, CONSUMER_PREFIX, consumerUser, SIGNED_URL_MAX_SECONDS } from "./consumers";
+import { authenticateConsumer, CONSUMER_PREFIX, consumerUser, SIGNED_URL_MAX_SECONDS, verifyFileSignature } from "./consumers";
+import { storagePath } from "./media";
+import { sendMediaFile } from "./media-response";
 
 const id = z.string().min(1).max(256);
 const LIMITS = { search: 200, items: 200, uses: 5000, refs: 5000 } as const;
@@ -119,4 +121,23 @@ export function registerConsumerRoutes(app: FastifyInstance, s: Services, artwor
     if (cover.etag) reply.header("etag", cover.etag);
     return reply.type(cover.mime).send(cover.bytes);
   });
+
+  // Files are read by FFmpeg and a headless browser while rendering, so a plain signed URL
+  // carries the authorization instead of headers. Nothing is stored for a link.
+  for (const stream of [false, true])
+    app.route({
+      method: ["GET", "HEAD"],
+      url: route(stream ? "files/:fileId/stream/:index" : "files/:fileId"),
+      async handler(request, reply) {
+        reply.header("cache-control", "private, no-store").header("x-content-type-options", "nosniff");
+        const { subject } = verifyFileSignature(request.query as Record<string, unknown>, request.url.split("?")[0]!);
+        const { user } = await consumerUser(db, subject);
+        const params = z.object({ fileId: id, index: z.coerce.number().int().nonnegative().max(1000).optional() })
+          .parse(request.params);
+        const file = await db.mediaFile.findFirst({ where: { id: params.fileId, ownerId: user.id } });
+        invariant(file && !file.path.startsWith("missing/"), 404, "file_not_found", "Файл не найден");
+        if (!stream) reply.header("etag", `"${file.hash}"`);
+        return sendMediaFile(request, reply, storagePath(s.storageRoot, file.path), file, stream ? params.index! : false);
+      },
+    });
 }

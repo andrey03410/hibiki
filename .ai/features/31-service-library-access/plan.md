@@ -18,7 +18,7 @@
   Тесты: `consumer-routes.test.ts` — search с фильтрами тегов/исполнения/вида и курсором,
   items с `missing`, tags, playlists и состав, artwork, `sourcePath`/`artists`, чужая запись
   не видна. Готово: ответы проходят схему контракта.
-- [ ] **3. Файлы.** Маршрут `files/:fileId[/stream/:index]`. Тесты: полный ответ, Range 206,
+- [x] **3. Файлы.** Маршрут `files/:fileId[/stream/:index]`. Тесты: полный ответ, Range 206,
   HEAD, 416, ETag = hash, чужой файл 404, видео-только поток дорожки.
 - [ ] **4. Отметки.** Миграция `ExternalUse`, `external-uses.ts` (`replaceProjectUses`,
   `externalUsesFor`, `refsCheck`, освобождение осиротевших дорожек), маршруты `uses` и
