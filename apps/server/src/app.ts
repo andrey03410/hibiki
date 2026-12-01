@@ -41,6 +41,8 @@ import { registerVisuals } from "./visual-routes";
 import { registerSharing } from "./sharing-routes";
 import { AgentCallJournal } from "./agent-calls";
 import { attachUploadToItem, UploadBatches, type UploadTarget } from "./upload-targets";
+import { registerConsumerRoutes } from "./consumer-routes";
+import { acknowledgedQuery } from "./external-uses";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -141,7 +143,7 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
     if (error instanceof HttpError)
       return reply
         .code(error.status)
-        .send({ error: { code: error.code, message: error.message } });
+        .send({ error: { code: error.code, message: error.message, ...(error.details !== undefined && { details: error.details }) } });
     const e = error as { code?: string; statusCode?: number; message: string };
     if (e.code === "P2002")
       return reply.code(409).send({
@@ -310,13 +312,14 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
     return { items: await library.updateItems(request.user!.id, changes, expectedRevision) };
   });
   app.delete("/api/items/:id", async (request) => {
-    await library.deleteItem(request.user!.id, idOf(request));
+    await library.deleteItem(request.user!.id, idOf(request), acknowledgedQuery(request.query));
     return { ok: true };
   });
   app.delete("/api/items/:id/sources/:sourceId", async (request) => {
     const { id, sourceId } = z.object({ id: z.string().min(1).max(256), sourceId: z.string().min(1).max(256) })
       .parse(request.params);
-    const result = await deleteSources(db, storageRoot, request.user!.id, [{ itemId: id, sourceId }]);
+    const result = await deleteSources(db, storageRoot, request.user!.id, [{ itemId: id, sourceId }],
+      { acknowledgeExternalUse: acknowledgedQuery(request.query) });
     return { deleted: result.deleted, freedBytes: result.freedBytes, item: await library.getItem(request.user!.id, id) };
   });
   app.post("/api/items/import-local", async (request) => {
@@ -692,6 +695,7 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
   registerSharing(app, sharing, storageRoot);
   registerVisuals(app, storageRoot);
   registerMcp(app, s);
+  registerConsumerRoutes(app, s, artwork);
   const webRoot = options.webRoot ?? resolve("apps/web/dist");
   if (existsSync(join(webRoot, "index.html"))) {
     await app.register(staticFiles, {
@@ -704,7 +708,7 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
     app.setNotFoundHandler((request, reply) => {
       if (
         request.method === "GET" &&
-        !/^\/(api|files|mcp)(\/|$)/.test(request.url)
+        !/^\/(api|files|mcp|internal)(\/|$)/.test(request.url)
       ) {
         if (request.url.startsWith("/share/")) reply.header("referrer-policy", "strict-origin");
         return reply

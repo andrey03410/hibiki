@@ -3,10 +3,11 @@ import { z } from "zod";
 import { setVisual, clearVisual, roleFile } from "./visuals";
 import { sendMediaFile } from "./media-response";
 import { storagePath } from "./media";
+import { acknowledgeFlag } from "./external-uses";
 
 const id = z.string().min(1).max(256);
 const revision = z.number().int().nonnegative();
-const operation = z.strictObject({ expectedRevision: revision, operationId: id.optional() });
+const operation = z.strictObject({ expectedRevision: revision, operationId: id.optional(), acknowledgeExternalUse: acknowledgeFlag });
 const assignment = operation.extend({
   visualSourceId: id,
   soundSourceId: id.optional(),

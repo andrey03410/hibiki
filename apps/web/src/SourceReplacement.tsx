@@ -2,6 +2,8 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { ItemDto } from "@hibiki/contracts";
 import { api, formatDuration } from "./api";
 import "./SourceReplacement.css";
+import { useExternalUseGuard } from "./ExternalUseGuard";
+import { itemExternalUses } from "./external-use";
 
 interface Proposal {
   id: string;
@@ -16,7 +18,7 @@ interface Proposal {
 }
 
 interface Props {
-  item: Pick<ItemDto, "id">;
+  item: Pick<ItemDto, "id"> & Partial<Pick<ItemDto, "title" | "externalUses">>;
   reload: () => void | Promise<void>;
   localOnly?: boolean;
   focusSource?: boolean;
@@ -32,6 +34,7 @@ export function SourceReplacement(props: Props) {
 
 function ReplacementForm({ item, reload, localOnly, focusSource }: Props) {
   const path = `/items/${encodeURIComponent(item.id)}/replacements`;
+  const guard = useExternalUseGuard("Запись используется в других сервисах", "Заменить всё равно");
   const headingId = useId();
   const section = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -111,7 +114,12 @@ function ReplacementForm({ item, reload, localOnly, focusSource }: Props) {
   }
 
   async function resolve(proposal: Proposal, action: "confirm" | "decline") {
-    await api(`${path}/${encodeURIComponent(proposal.id)}/${action}`, "POST", {});
+    if (action === "confirm") {
+      const known = itemExternalUses({ id: item.id, title: item.title ?? "", externalUses: item.externalUses });
+      const done = await guard.run(acknowledged => api(`${path}/${encodeURIComponent(proposal.id)}/confirm`, "POST",
+        acknowledged ? { acknowledgeExternalUse: true } : {}), known);
+      if (done === undefined) return;
+    } else await api(`${path}/${encodeURIComponent(proposal.id)}/decline`, "POST", {});
     setProposals((rows) => rows?.filter((row) => row.id !== proposal.id) ?? []);
     if (action === "confirm") {
       setNotice(localOnly ? "Ваш файл добавлен" : "Предпочтительный источник обновлён");
@@ -124,6 +132,7 @@ function ReplacementForm({ item, reload, localOnly, focusSource }: Props) {
   return (
     <section ref={section} className="source-replacement" aria-labelledby={headingId} aria-busy={busy}>
       <h3 id={headingId}>{localOnly ? "Добавить свой файл" : "Заменить источник"}</h3>
+      {guard.dialog}
       {!localOnly && <div className="source-replacement-input">
         <label>
           Ссылка на ролик YouTube

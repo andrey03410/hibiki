@@ -103,6 +103,8 @@ import { useLibrarySearch } from "./LibrarySearchControls.tsx";
 import { NoteEditor, NoteIndicator, NotesContext, NotesLoadError, useNotes, useNotesController } from "./NoteEditor.tsx";
 import { noteFor } from "./note-model.ts";
 import { SharedItemStatus, useSavedSharedPlaylists } from "./LibrarySharing";
+import { ExternalUsesPanel, ExternalUseWarning } from "./ExternalUseGuard";
+import { acknowledgedPath, externalUseBadge, externalUseItems, itemExternalUses, sourceExternalUses, type ExternalUseItem } from "./external-use";
 import { issueShare, kanameLoginHref } from "./sharing-model";
 import { overviewInterval, activeJobsInterval, pollWhileVisible } from "./use-sharing-request";
 import { YoutubeSyncNotifications } from "./YoutubeNotifications";
@@ -708,7 +710,7 @@ const LibraryPage = React.memo(function LibraryPage({ userId, search }: { userId
     pages.open(filters, previousFilters.current);
     previousFilters.current = filters;
     return pages.cancel;
-  }, [pages, filters, overview.revision]);
+  }, [pages, filters, overview.revision, overview.usageRevision]);
   const watchesAvailability = !!(filters.availability || filters.provider);
   const showsShared = items.some(item => item.shared);
   useEffect(() => {
@@ -932,9 +934,12 @@ function ItemTable({
     { library, refresh, notify } = useData();
   const catalog = useMemo(() => new TagCatalog(library.tags), [library.tags]);
   const [editTarget, setEditTarget] = useState<EditTarget>(),
-    [remove, setRemove] = useState<ItemDto | null>(null),
+    [remove, setRemoveItem] = useState<ItemDto | null>(null),
+    [removeUses, setRemoveUses] = useState<ExternalUseItem[] | null>(null),
     [shareTarget, setShareTarget] = useState<ShareTarget>(),
     [busy, setBusy] = useState(false);
+  const setRemove = React.useCallback((item: ItemDto | null) => { setRemoveUses(null); setRemoveItem(item); }, []);
+  const removeWarning = removeUses ?? (remove ? itemExternalUses(remove) : []);
   const currentItems = useMemo(() => new Map(items.map((item) => [item.id, item])), [items]);
   const latestItems = useRef(currentItems);
   latestItems.current = currentItems;
@@ -999,6 +1004,7 @@ function ItemTable({
           subtitle={`«${remove.title}» будет удалена из вашей медиатеки и ручных списков.`}
           close={() => setRemove(null)}
         >
+          {removeWarning.length > 0 && <ExternalUseWarning items={removeWarning} action="Удаление" />}
           <div className="modal-actions">
             <Button className="subtle" onClick={() => setRemove(null)}>
               Отмена
@@ -1009,18 +1015,21 @@ function ItemTable({
               onClick={async () => {
                 setBusy(true);
                 try {
-                  await api(`/items/${remove.id}`, "DELETE");
+                  await api(acknowledgedPath(`/items/${encodeURIComponent(remove.id)}`, removeWarning.length > 0), "DELETE");
                   await refresh();
                   notify("Запись удалена");
                   setRemove(null);
                 } catch (e) {
-                  notify((e as Error).message, true);
+                  // Marks may have appeared after the page loaded: show the server's list and ask again.
+                  const items = externalUseItems(e);
+                  if (items?.length && !removeWarning.length) setRemoveUses(items);
+                  else notify((e as Error).message, true);
                 } finally {
                   setBusy(false);
                 }
               }}
             >
-              Удалить
+              {removeWarning.length ? "Удалить всё равно" : "Удалить"}
             </Button>
           </div>
         </Modal>
@@ -1273,6 +1282,7 @@ const ItemRow = React.memo(function ItemRow({ item, index, catalog, checked, sel
   const missing = missingClassification(item.tags, item.performance, item.voices);
   const sourceSummary = badges.map(badge => badge.label).join(" · ");
   const problem = playlistSoundError ?? (!available && item.shared?.available !== false ? "Нет рабочего источника" : undefined);
+  const usedBy = externalUseBadge(item.externalUses);
   return (
     <article className={`collection-entry ${active ? "current" : ""} ${available ? "" : "unavailable"} ${playing ? "playing" : ""}`}
       key={item.id} aria-current={active || undefined} {...longPress} onClickCapture={selectable ? rowClickCapture : undefined}>
@@ -1296,6 +1306,7 @@ const ItemRow = React.memo(function ItemRow({ item, index, catalog, checked, sel
           {!showMissing && missing.length > 0 && <button type="button" className="entry-need" title={`Не хватает разметки: ${missing.map(k => missingLabels[k].toLocaleLowerCase()).join(", ")}`}
             aria-label="Дополнить разметку" onClick={() => setEditTarget({ id: item.id })}><Sparkle size={11} /></button>}
           {itemLoading ? <span className="entry-status">{itemLoading}</span> : problem && <span className="entry-status warn">{problem}</span>}
+          {usedBy && <span className="entry-status entry-external" title={usedBy.title}>{usedBy.label}</span>}
           <SharedItemStatus item={item} />
         </div>
         {reasons?.[item.id] && (
@@ -1365,6 +1376,8 @@ function DeleteSource({ item, source, refresh }: { item: ItemDto; source: Source
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [uses, setUses] = useState<ExternalUseItem[] | null>(null);
+  const warning = uses ?? sourceExternalUses(item, source);
   const blocked = deleteSourceBlock(item, source);
   if (blocked === "hidden") return null;
   const name = [source.quality?.audio?.label ?? source.quality?.container ?? "Локальный файл",
@@ -1378,22 +1391,25 @@ function DeleteSource({ item, source, refresh }: { item: ItemDto; source: Source
   return (
     <div className="source-delete-confirm" role="group" aria-label="Подтверждение удаления файла">
       <p>Удалить файл <strong>{name}</strong>? Запись, теги, плейлисты и история останутся. Восстановить файл нельзя.</p>
+      {warning.length > 0 && <ExternalUseWarning items={warning} action="Удаление файла" />}
       {error && <p className="small danger-text" role="alert">{error}</p>}
       <div>
         <Button className="danger" busy={busy} onClick={async () => {
           setBusy(true);
           setError("");
           try {
-            const result = await api<{ freedBytes: number }>(
-              `/items/${encodeURIComponent(item.id)}/sources/${encodeURIComponent(source.id)}`, "DELETE");
+            const result = await api<{ freedBytes: number }>(acknowledgedPath(
+              `/items/${encodeURIComponent(item.id)}/sources/${encodeURIComponent(source.id)}`, warning.length > 0), "DELETE");
             notify(result.freedBytes ? `Файл удалён, освобождено ${formatMegabytes(result.freedBytes)}` : "Источник удалён");
             await refresh();
           } catch (e) {
-            setError((e as Error).message);
+            const items = externalUseItems(e);
+            if (items?.length && !warning.length) setUses(items);
+            else setError((e as Error).message);
             setBusy(false);
           }
-        }}>Удалить</Button>
-        <Button className="subtle" disabled={busy} onClick={() => setConfirming(false)}>Отмена</Button>
+        }}>{warning.length ? "Удалить всё равно" : "Удалить"}</Button>
+        <Button className="subtle" disabled={busy} onClick={() => { setUses(null); setConfirming(false); }}>Отмена</Button>
       </div>
     </div>
   );
@@ -1406,6 +1422,7 @@ function itemPanels(item: ItemDto, refresh: () => Promise<void>, focusSource: bo
   return {
     favorite: <FavoriteButton item={item} withLabel />,
     shared: <SharedItemStatus item={item} />,
+    external: <ExternalUsesPanel item={item} />,
     note: <NoteEditor kind="item" id={item.id} />,
     sources: <>
       {item.sources.map((s) => (
@@ -1418,6 +1435,9 @@ function itemPanels(item: ItemDto, refresh: () => Promise<void>, focusSource: bo
             <span className={`ds-pill ${s.status === "available" ? "ok" : s.status === "unavailable" ? "err" : ""}`}>
               {s.status === "available" ? "Доступен" : s.status === "unavailable" ? "Недоступен" : "Не проверен"}
             </span>
+            {s.externalUse && <span className="ds-pill warn" title="Этот файл использует другой сервис; при замене он остаётся в карточке">
+              Используется в {[...new Set(item.externalUses?.map(use => use.consumerTitle) ?? [])].join(", ") || "другом сервисе"}
+            </span>}
             {s.reason && <p>{s.reason}</p>}
           </div>
           {s.quality && <dl className="source-quality">

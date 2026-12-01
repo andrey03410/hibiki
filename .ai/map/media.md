@@ -134,6 +134,48 @@ YouTube upsert также повторно проверяет идентично
 видеоряда. Обложка из кэша убирается `removeUnusedArtwork`. Тесты —
 `source-removal.test.ts`.
 
+## Использование другими сервисами
+
+Задача [31](../features/31-service-library-access/README.md). Подключённый сервис (первый —
+Douga) читает медиатеку участника через `/internal/consumer/v1` (маршруты и подпись — в
+[architecture](architecture.md#подключённые-сервисы), форма обмена —
+[contract.md](../features/31-service-library-access/contract.md)) и берёт файлы по подписанной
+ссылке без копий. `consumer-library.ts` строит `ConsumerItem`: только собственные доступные
+локальные файлы (заимствованные по ссылке источники не отдаются, без своего файла
+`playable=false`), `preferred` — основной локальный источник или лучший по `audioScore`,
+`sourcePath` — цепочка имён до самого глубокого тега-источника (первый родитель),
+видеоряд — `VisualTrack` с `streamIndex` (видео-только поток файла) или отдельным файлом.
+
+Таблица `ExternalUse` (`external-uses.ts`) хранит отметки проектов сервиса: запись, необязательные
+`fileId`/`visualTrackId` (строки без внешних ключей), состояние `draft|published`, название и
+ссылку. `PUT …/projects/:projectId/uses` заменяет весь набор проекта одной транзакцией, чужие
+записи возвращаются в `ignored`; любое изменение проекта увеличивает `User.usageRevision`
+(не `libraryRevision`): она входит в токен сводки `/api/library/overview` и поле `usageRevision`,
+по которому сайт перезагружает строки. Индекс `ExternalUse(itemId)` обслуживает каскад. Каскад по `Item` убирает отметки удалённой записи. Отметки не входят в экспорт,
+подборки и восстановление. `decorateExternalUses` добавляет `ItemDto.externalUses` и
+`SourceDto.externalUse` в `hydrateLibraryItems` и `itemWindow` (одна проверка `findFirst`, если
+отметок у владельца нет).
+
+Предупреждение: `guardExternalUse` внутри транзакции изменения отказывает 409 `external_use`
+с `details.items[{itemId,title,uses[]}]`, если нет `acknowledgeExternalUse`. Затронутое:
+удаление записей — все отметки записей (`deleteItems`); удаление источников — отметки с
+`fileId` этих файлов (`deleteSources`); смена основного источника (`replaceSource`,
+`applyLocalSources`, `ReplacementActions.confirm`, загрузка в карточку с `makePreferred`) и
+назначение/снятие видеоряда (`setVisual`, `clearVisual`, `createVisualSource`, загрузка видеоряда) —
+все отметки записи; явные `clearVisual` и `deleteItems` добавляют отметки других записей на
+освобождаемую общую дорожку (`tracksFreedBy`). Предупреждение идёт после собственных проверок
+действия (`item_in_use`, `last_source`, `source_not_found`, `visual_attached`) и не возникает,
+если выбран уже основной источник. Для заданий видеоряда и загрузки по ссылке решение проверяется при создании
+задания или выдаче ссылки и сохраняется в нём. Подтверждённое действие выполняется.
+
+Побочное освобождение не трогает используемое: `attachUploadToItem` с `retirePrevious`
+оставляет прежний файл с отметкой источником карточки (`kept` с причиной `external_use`);
+`cleanupPreviousVisual` по умолчанию сохраняет дорожку с отметкой без назначения (замена, новый
+видеоряд, импорт, копия), а явные `clearVisual` и `deleteItems` освобождают её. Снятая отметка
+(`PUT` без дорожки, `DELETE …/uses`, удаление записи) освобождает такую дорожку и её файл через
+`retireUnusedFiles`. Тесты — `consumer-*.test.ts`, `external-uses.test.ts`,
+`external-use-guard.test.ts`, `external-use-mcp.test.ts`.
+
 ## Замена источника
 
 `replacement.ts` проверяет новый источник в карточке записи. Превью показывает его

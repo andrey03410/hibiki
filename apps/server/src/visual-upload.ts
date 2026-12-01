@@ -13,6 +13,7 @@ import { invariant } from "./errors";
 import { meterStorage, ownerAccess } from "./kaname";
 import { discardReservation } from "./storage-writer";
 import { uploadPolicy } from "./upload-policy";
+import { acknowledgeFlag, guardExternalUse } from "./external-uses";
 
 const sourceId = z.string().min(1).max(256);
 export const visualUploadOptions = z.object({
@@ -20,6 +21,7 @@ export const visualUploadOptions = z.object({
   soundSourceId: sourceId.optional(),
   videoStreamIndex: z.coerce.number().int().nonnegative().optional(),
   operationId: sourceId.optional(),
+  acknowledgeExternalUse: acknowledgeFlag,
 }).strict();
 
 export type VisualUpload = z.infer<typeof visualUploadOptions> & { itemId: string; jobId: string };
@@ -49,7 +51,10 @@ export async function checkVisualTarget(db: Db, ownerId: string, itemId: string,
 
 export async function receiveVisualUpload(request: FastifyRequest, s: Services, ownerId: string, input: VisualUpload) {
   const access = await ownerAccess(s.db, ownerId);
-  if (!await existingVisualUpload(s.db, ownerId, input)) await checkVisualTarget(s.db, ownerId, input.itemId, input.expectedRevision);
+  if (!await existingVisualUpload(s.db, ownerId, input)) {
+    await checkVisualTarget(s.db, ownerId, input.itemId, input.expectedRevision);
+    await guardExternalUse(s.db, ownerId, { itemIds: [input.itemId] }, input.acknowledgeExternalUse);
+  }
   const hold = "upload-" + randomUUID();
   const dir = join(s.storageRoot, "uploads", ownerId, hold);
   await mkdir(dir, { recursive: true });

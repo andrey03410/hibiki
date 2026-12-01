@@ -7,6 +7,7 @@ import { invariant } from "./errors";
 import { detachForReplacement } from "./visuals";
 import { afterSourceRemoval, removeSourcesTx } from "./source-removal";
 import { recoverWriters } from "./storage-writer";
+import { externallyUsedFiles, guardExternalUse } from "./external-uses";
 
 /** Upload of one file into an existing item instead of a new one. */
 export interface UploadTarget {
@@ -14,6 +15,8 @@ export interface UploadTarget {
   makePreferred: boolean;
   retirePrevious: boolean;
   clearVisualRevision?: number;
+  /** The owner saw where the record is used by connected services (checked when the link was issued). */
+  acknowledgeExternalUse?: boolean;
 }
 
 const id = z.string().min(1).max(256);
@@ -112,6 +115,12 @@ export function checkUploadFiles(files: UploadFileRequest[]) {
   }
 }
 
+/** Asks before issuing links that will make a new main source of used records. */
+export async function checkUploadExternalUse(db: Db, ownerId: string, files: UploadFileRequest[], acknowledged = false) {
+  const ids = [...new Set(files.flatMap(file => file.itemId && file.makePreferred ? [file.itemId] : []))];
+  if (ids.length) await guardExternalUse(db, ownerId, { itemIds: ids }, acknowledged);
+}
+
 export async function checkUploadTargets(db: Db, ownerId: string, files: UploadFileRequest[]) {
   const ids = [...new Set(files.flatMap(file => file.itemId ? [file.itemId] : []))];
   for (let start = 0; start < ids.length; start += 500) {
@@ -155,6 +164,7 @@ export async function attachUploadToItem(
       invariant(source.file && source.file.duration && (source.file.hasAudio || source.file.kind === "video"),
         422, "unplayable_upload", "Файл не распознан как аудио или видео. Прежний источник записи не изменён.");
       if (target.makePreferred) {
+        await guardExternalUse(tx, ownerId, { itemIds: [target.itemId] }, target.acknowledgeExternalUse);
         await detachForReplacement(tx, ownerId, target.itemId, target.clearVisualRevision);
         await tx.item.update({
           where: { id: target.itemId, ownerId },
@@ -173,10 +183,14 @@ export async function attachUploadToItem(
       for (const copy of copies) fresh.add(copy.id);
       const previous = await tx.source.findMany({
         where: { ownerId, itemId: target.itemId, provider: "local", fileId: { not: null, notIn: [...fresh] } },
-        select: { id: true },
+        select: { id: true, fileId: true },
       });
+      // A file a connected service refers to stays in the card as an extra source (decision P05).
+      const used = await externallyUsedFiles(tx, ownerId, previous.map(row => row.fileId!));
       const removed = await removeSourcesTx(tx, ownerId,
-        previous.map(row => ({ itemId: target.itemId, sourceId: row.id })), { skipProtected: true });
+        previous.filter(row => !used.has(row.fileId!)).map(row => ({ itemId: target.itemId, sourceId: row.id })), { skipProtected: true });
+      removed.kept.push(...previous.filter(row => used.has(row.fileId!))
+        .map(row => ({ itemId: target.itemId, sourceId: row.id, reason: "external_use" })));
       hashes = removed.hashes;
       retired = {
         deleted: removed.deleted, removedFiles: removed.removedFiles, freedBytes: removed.freedBytes,

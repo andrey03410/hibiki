@@ -1,4 +1,5 @@
 import { copyComposition, setVisual } from "./visuals";
+import { guardExternalUse } from "./external-uses";
 import { existingVisualUpload, type VisualUpload } from "./visual-upload";
 import { discardReservation } from "./storage-writer";
 import { ownerAccess, requireHeavy, release, retain, reserve, kanameEnabled, startHeavyStorage, finishHeavyStorage } from "./kaname";
@@ -140,6 +141,7 @@ export class JobsService {
   }
   async createVisualSource(ownerId: string, itemId: string, input: {
     expectedRevision: number; visualSourceId: string; soundSourceId?: string; videoStreamIndex?: number; operationId?: string;
+    acknowledgeExternalUse?: boolean;
   }, batchId?: string) {
     await ownerAccess(this.db, ownerId);
     const { expectedRevision, visualSourceId, soundSourceId, videoStreamIndex, operationId } = input;
@@ -156,6 +158,8 @@ export class JobsService {
       const target = await tx.item.findFirst({ where: { id: itemId, ownerId }, select: { visualRevision: true } });
       invariant(target, 404, "item_not_found", "Запись не найдена");
       invariant(target.visualRevision === expectedRevision, 409, "visual_revision", "Видеоряд уже изменился. Обновите карточку.");
+      // The owner answers before the job exists; the job then carries out that decision.
+      await guardExternalUse(tx, ownerId, { itemIds: [itemId] }, input.acknowledgeExternalUse);
       const source = await tx.source.count({ where: { id: visualSourceId, ownerId, item: { ownerId },
         provider: "local", OR: [{ status: "available" }, { reason: "unsupported_codec" }], file: { ownerId, NOT: { path: { startsWith: "missing/" } } } } });
       invariant(source, 404, "visual_source_missing", "Источник видеоряда не найден");
@@ -682,6 +686,7 @@ export class JobsService {
         ...(job.kind === "visual-attach" ? { uploadPath: this.visualInput(job.ownerId, input.inputKey) } : { visualSourceId: input.visualSourceId }),
         expectedRevision: input.expectedRevision,
         soundSourceId: input.soundSourceId, videoStreamIndex: input.videoStreamIndex, operationId: input.operationId ?? job.id,
+        acknowledgeExternalUse: true,
       }, {
         signal,
         validateAccess: async tx => {

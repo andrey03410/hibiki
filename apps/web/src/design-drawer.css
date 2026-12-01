@@ -85,3 +85,20 @@
 .source-delete-confirm { display: grid; gap: 8px; margin-top: 6px; padding: 10px 12px; border-radius: var(--r-sm); border: 1px solid var(--line-2); font-size: 13px; }
 .source-delete-confirm p { margin: 0; }
 .source-delete-confirm > div { display: flex; gap: 8px; flex-wrap: wrap; }
+/* Feature 31: records used by connected services (Douga). */
+.external-uses-panel { margin: 0 22px; padding: 10px 12px; border-radius: var(--r-sm); border: 1px solid var(--line-2); display: grid; gap: 8px; }
+.external-uses-panel h3 { margin: 0; font-size: 12px; font-weight: 600; color: var(--text-3); text-transform: uppercase; letter-spacing: .04em; }
+.external-uses-panel .drawer-hint { margin: 0; }
+.external-use-warning { display: grid; gap: 10px; margin-bottom: 14px; font-size: 13px; }
+.source-delete-confirm .external-use-warning { margin-bottom: 0; }
+.external-use-warning p { margin: 0; color: var(--warn); }
+.external-use-list { display: grid; gap: 10px; max-height: min(40dvh, 320px); overflow: auto; overscroll-behavior: contain; }
+.external-uses-panel .external-use-list { max-height: none; overflow: visible; }
+.external-use-list section { display: grid; gap: 4px; }
+.external-use-list h3 { margin: 0; font-size: 13px; font-weight: 600; color: var(--text-2); }
+.external-use-list ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; }
+.external-use-list li { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.external-use-list a { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 6px; color: var(--text-1, inherit); text-decoration: none; }
+.external-use-list a:hover .external-use-project { text-decoration: underline; }
+.external-use-project { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.entry-external { color: var(--warn); white-space: nowrap; }

@@ -1,4 +1,5 @@
 import { meterStorage, release, requireHeavy, retain } from "./kaname";
+import { acknowledgeFlag, guardExternalUse } from "./external-uses";
 import { randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { lstat, mkdir, readdir, rm } from "node:fs/promises";
@@ -190,12 +191,14 @@ export class ReplacementActions {
     return proposalDto({ ...row, metadataJson: JSON.stringify(preview) });
   }
 
-  async confirm(ownerId: string, itemId: string, proposalId: string, clearVisualRevision?: number) {
+  async confirm(ownerId: string, itemId: string, proposalId: string, clearVisualRevision?: number, acknowledgeExternalUse = false) {
     const { db, library, storageRoot } = this;
     await checkItem(db, ownerId, itemId);
     const row = await findProposal(db, ownerId, itemId, proposalId);
     if (row.status === "confirmed") return { ok: true };
     pending(row);
+    // Ask before claiming the proposal, so a refusal leaves it pending for the owner's answer.
+    await guardExternalUse(db, ownerId, { itemIds: [itemId] }, acknowledgeExternalUse);
     const preview = readPreview(row);
     invariant(preview, 409, "replacement_preview_required", "Сначала проверьте источник");
     if (row.kind === "youtube") {
@@ -205,6 +208,7 @@ export class ReplacementActions {
         pending(current);
         const { url } = current;
         invariant(url, 400, "replacement_video_required", "Укажите ссылку на ролик YouTube");
+        await guardExternalUse(tx, ownerId, { itemIds: [itemId] }, acknowledgeExternalUse);
         await detachForReplacement(tx,ownerId,itemId,clearVisualRevision);
         const sourceId = await attachYoutube(tx, ownerId, itemId, url, preview);
         await tx.item.update({ where: { id: itemId, ownerId }, data: { preferredSourceId: sourceId } });
@@ -230,6 +234,7 @@ export class ReplacementActions {
         await library.importLocal(ownerId, staged, {
           itemId, uploadReservation: "stage-" + proposalId,
           applyReplacement: async (tx: Prisma.TransactionClient, sourceId: string) => {
+            await guardExternalUse(tx, ownerId, { itemIds: [itemId] }, acknowledgeExternalUse);
             await detachForReplacement(tx,ownerId,itemId,clearVisualRevision);
             await tx.sourceProposal.update({
               where: { id: proposalId, ownerId, itemId, status: "applying" },
@@ -387,9 +392,11 @@ export function registerReplacement(app: FastifyInstance, db: Db, actions: Repla
   });
 
   app.post(`${base}/:proposalId/confirm`, async (request) => {
-    const {clearVisualRevision} = z.object({clearVisualRevision:z.number().int().nonnegative().optional()}).parse(request.body ?? {});
+    const {clearVisualRevision, acknowledgeExternalUse} = z.object({
+      clearVisualRevision:z.number().int().nonnegative().optional(), acknowledgeExternalUse: acknowledgeFlag,
+    }).parse(request.body ?? {});
     const { ownerId, itemId } = await scope(request);
-    return actions.confirm(ownerId, itemId, proposalIdOf(request), clearVisualRevision);
+    return actions.confirm(ownerId, itemId, proposalIdOf(request), clearVisualRevision, acknowledgeExternalUse);
   });
 
   app.post(`${base}/:proposalId/decline`, async (request) => {

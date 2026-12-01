@@ -42,6 +42,7 @@ import type {
 import { MAX_BATCH_ITEMS, missingClassification, playbackModeSchema, playlistDefinitionSchema } from "@hibiki/contracts";
 import { collectReferences, InvalidPlaylistError, resolvePlaylist, usesPrivateHistory } from "@hibiki/core";
 
+import { decorateExternalUses, guardExternalUse, releaseKeptTracks, tracksFreedBy } from "./external-uses";
 import { listTags, tagDto, saveTag } from "./taxonomy";
 import { decorateSharedItems } from "./sharing";
 
@@ -154,7 +155,7 @@ export async function hydrateLibraryItems(tx: Prisma.TransactionClient, ownerId:
     include: ownedItemInclude(ownerId),
   })).map(itemDto);
   const byId = new Map(owned.map(item => [item.id, item]));
-  const items = ids.flatMap(id => byId.get(id) ?? []);
+  const items = await decorateExternalUses(tx, ownerId, ids.flatMap(id => byId.get(id) ?? []));
   return includeShared && library ? decorateSharedItems(tx, ownerId, items, library) : items;
 }
 
@@ -933,15 +934,15 @@ export class LibraryService {
       return decorateSharedItems(tx, ownerId, results, this);
     }, { timeout: 120_000 });
   }
-  async deleteItem(ownerId: string, id: string) {
-    await this.deleteItems(ownerId, [id]);
+  async deleteItem(ownerId: string, id: string, acknowledgeExternalUse = false) {
+    await this.deleteItems(ownerId, [id], { acknowledgeExternalUse });
   }
 
   /**
    * Deletes own items together: all or none. Reads only the requested items and the
    * owner's playlist definitions, never a snapshot of the whole library.
    */
-  async deleteItems(ownerId: string, requested: string[]) {
+  async deleteItems(ownerId: string, requested: string[], { acknowledgeExternalUse = false } = {}) {
     const ids = [...new Set(requested)];
     invariant(ids.length > 0 && ids.length <= MAX_BATCH_ITEMS, 400, "item_count",
       `Укажите от 1 до ${MAX_BATCH_ITEMS} записей`);
@@ -967,6 +968,10 @@ export class LibraryService {
         "item_in_use",
         `Медиа используется в плейлистах: ${uses.map((p) => p.title).join(", ")}`,
       );
+      const visuals = await tx.itemVisual.findMany({ where: { itemId: { in: ids } } });
+      await guardExternalUse(tx, ownerId, {
+        itemIds: ids, visualTrackIds: await tracksFreedBy(tx, ownerId, visuals.map(visual => visual.visualTrackId), ids),
+      }, acknowledgeExternalUse);
       for (const playlist of playlists) {
         if (!playlist.definition.manualOrder?.some(id => wanted.has(id))) continue;
         const definition = {
@@ -985,9 +990,12 @@ export class LibraryService {
       const sources = await tx.source.findMany({
         where: { ownerId, itemId: { in: ids } }, select: { fileId: true, file: { select: { hash: true } } },
       });
-      const visuals = await tx.itemVisual.findMany({ where: { itemId: { in: ids } } });
+      // Tracks kept only for a service's mark on these items go together with the marks.
+      const kept = (await tx.externalUse.findMany({ where: { ownerId, itemId: { in: ids }, visualTrackId: { not: null } },
+        select: { visualTrackId: true } })).map(row => row.visualTrackId!);
       await tx.item.deleteMany({ where: { ownerId, id: { in: ids } } });
-      for (const visual of visuals) await cleanupPreviousVisual(tx, ownerId, visual);
+      for (const visual of visuals) await cleanupPreviousVisual(tx, ownerId, visual, false);
+      if (kept.length) await releaseKeptTracks(tx, ownerId, kept);
       // Files of the deleted items leave disk and quota unless another item uses them.
       await retireUnusedFiles(tx, ownerId, sources.map(source => source.fileId));
       const settings = await tx.setting.findUnique({
@@ -1215,10 +1223,12 @@ export class LibraryService {
     }
     const projected = await hydrateLibraryItems(tx, ownerId, rows.filter(row => row.needsProjection).map(row => row.id), true, this, ids.length >= 24);
     const byId = new Map(projected.map(item => [item.id, item]));
-    return rows.flatMap(row => row.needsProjection ? byId.get(row.id) ?? [] : itemDto({ ...row,
+    const simple = rows.flatMap(row => row.needsProjection ? [] : [itemDto({ ...row,
       createdAt: new Date(row.createdAt), updatedAt: new Date(row.updatedAt), favorite: Boolean(row.favorite),
       sources: JSON.parse(row.sourcesJson!), tags: row.tagsJson ? JSON.parse(row.tagsJson) : smallTags.get(row.id) ?? [],
-    }));
+    })]);
+    for (const item of await decorateExternalUses(tx, ownerId, simple)) byId.set(item.id, item);
+    return rows.flatMap(row => byId.get(row.id) ?? []);
   }
   async playlistPlayback(ownerId: string, id: string): Promise<PlaylistPlaybackDto> {
     return this.db.$transaction(async tx => {

@@ -3,6 +3,8 @@ export class HttpError extends Error {
     public status: number,
     public code: string,
     message: string,
+    /** Machine-readable context the site and MCP return in error.details. */
+    public details?: unknown,
   ) {
     super(message);
   }

@@ -66,3 +66,14 @@ handle /mcp {
 запуске backend с задержкой он получил одно полное тело запроса. Если backend
 принял тело и закрыл соединение, Caddy вернул ошибку клиенту после одной
 попытки. [Документация Caddy о повторах](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#load-balancing)
+
+## Сервисы-потребители и `/internal`
+
+С задачи 31 Douga читает медиатеку по `http://hibiki:8790/internal/consumer/v1` с ключом `CONSUMER_DOUGA_TOKEN` (выдаёт `python3 /srv/kaname/link_sites.py douga hibiki`, переносит `enable-site.py hibiki --activate`). Снаружи маршруты `/internal/*` не нужны: в блоке Hibiki на порту 8443, как и у Kaname, перед `import app_site` закрой их.
+
+```caddyfile
+@internal path /internal/*
+respond @internal 404
+```
+
+Kaname и Douga обращаются к `/internal/*` напрямую по сети `friends_default`, мимо Caddy. После выкладки проверь из контейнера Douga `GET http://hibiki:8790/internal/consumer/v1/capabilities` с ключом (200) и снаружи `https://<host>:8443/internal/consumer/v1/capabilities` (404).

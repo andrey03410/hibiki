@@ -21,7 +21,7 @@ SDK. Транспорт без серверной MCP-сессии, с JSON-от
 | Группа | Имена |
 |---|---|
 | Возможности | `capabilities` |
-| Медиатека | `media_list`, `media_get`, `media_import_youtube`, `media_download`, `media_refresh`, `media_propose_replacement`, `media_proposals_list`, `media_proposal_apply`, `media_proposal_decline`, `media_replace_source`, `media_replace_sources`, `media_import_local`, `media_upload_begin`, `media_upload_status`, `media_update_many`, `media_delete`, `media_delete_many`, `media_delete_sources`, `media_set_visual`, `media_clear_visual`, `media_visual_upload_begin` |
+| Медиатека | `media_list`, `media_get`, `external_uses_list`, `media_import_youtube`, `media_download`, `media_refresh`, `media_propose_replacement`, `media_proposals_list`, `media_proposal_apply`, `media_proposal_decline`, `media_replace_source`, `media_replace_sources`, `media_import_local`, `media_upload_begin`, `media_upload_status`, `media_update_many`, `media_delete`, `media_delete_many`, `media_delete_sources`, `media_set_visual`, `media_clear_visual`, `media_visual_upload_begin` |
 | Теги и классификация | `tags_list`, `tag_save`, `tag_delete`, `classification_preview`, `classification_apply`, `classification_undo`, `classification_latest` |
 | Плейлисты | `playlists_list`, `playlist_get`, `playlist_validate`, `playlist_preview`, `playlist_explain`, `playlist_save`, `playlist_edit_items`, `playlist_delete` |
 | Синхронизация YouTube | `youtube_sync_create`, `youtube_sync_get`, `youtube_sync_check`, `youtube_sync_apply`, `youtube_sync_edit`, `youtube_sync_preference`, `youtube_notices` |
@@ -113,7 +113,21 @@ grants хранятся в памяти процесса, максимум 5000 
 library_import_apply → job_get. Применение требует previewJobId того же owner.
 
 Результаты инструментов — JSON в текстовом content. Ошибки имеют `isError=true`
-и `{error:{code,message}}`; недействительный Bearer отклоняется на HTTP-уровне.
+и `{error:{code,message,details?}}`; недействительный Bearer отклоняется на HTTP-уровне.
+
+## Использование другими сервисами
+
+Задача [31](../features/31-service-library-access/README.md). `media_get` и `media_list`
+`view=full` возвращают `externalUses` записи (сервис, проект, ссылка, `draft|published`) и
+`externalUse: true` у источника, чей файл использует сервис; `external_uses_list {itemIds?≤1000,
+consumer?}` отдаёт то же с `fileIds` и `visualTrackIds`. Изменяющие инструменты — `media_delete`,
+`media_delete_many`, `media_delete_sources`, `media_replace_source`, `media_replace_sources`,
+`media_proposal_apply`, `media_set_visual` (один флаг на весь `items`), `media_clear_visual`,
+`media_visual_upload_begin`, `media_upload_begin` (флаг на весь пакет, проверка при выдаче ссылок
+для `files[].itemId` с `makePreferred`) — без `acknowledgeExternalUse: true` отвечают ошибкой
+`external_use` с `error.details.items`. Описание инструмента и `capabilities.externalUses` требуют
+показать список владельцу до повтора. `media_proposal_apply` спрашивает до проверки YouTube.
+Тест — `external-use-mcp.test.ts`.
 
 ## Пакеты
 
