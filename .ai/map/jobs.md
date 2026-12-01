@@ -7,6 +7,11 @@
 progress `0..1`, completed/total, attempt, leaseUntil и cancelRequested.
 Состояния: `queued`, `running`, `done`, `failed`, `cancelled`.
 HTTP и MCP возвращают jobId; закрытие клиента не останавливает работу.
+Пакет MCP (скачивание, замена источников, видеоряд) создаёт задания с общим
+`Job.batchId` вида `batch-…` (`job-batches.ts`). При `operationId` id пакета
+детерминирован, повтор возвращает тот же пакет с `repeated: true`. `job_get`
+по id пакета отдаёт сводку state/total/done/failed/pending и записи;
+`job_cancel`/`job_retry` действуют на весь пакет; `waitMs` ждёт итога до 25 с.
 
 Worker выбирает старейшее queued/просроченное running задание и захватывает его
 условным update по состоянию/attempt. Lease — 30 с, heartbeat — раз в секунду.

@@ -7,6 +7,9 @@ SDK. Транспорт без серверной MCP-сессии, с JSON-от
 На каждом HTTP-вызове заново проверяется `Authorization: Bearer hib_…`.
 Отзыв токена действует на следующий запрос. Cookie-сессия сама по себе не даёт
 доступа к MCP. Owner берётся из токена, затем общие сервисы проверяют владение.
+В режиме Kaname запросы MCP выполняются внутри `withCachedAccess` (`kaname.ts`):
+положительный ответ Kaname по subject переиспользуется 60 с (решение P09 задачи 30),
+отказ не кешируется. Сайт и worker кеш не используют и спрашивают Kaname как раньше.
 
 Токен создаётся/отзывается в настройках сайта. Сырой токен показывается один раз;
 в БД хранится SHA-256. URL строится из `PUBLIC_URL` (по умолчанию
@@ -18,18 +21,21 @@ SDK. Транспорт без серверной MCP-сессии, с JSON-от
 | Группа | Имена |
 |---|---|
 | Возможности | `capabilities` |
-| Медиатека | `media_list`, `media_get`, `media_import_youtube`, `media_download`, `media_refresh`, `media_propose_replacement`, `media_replace_source`, `media_import_local`, `media_upload_begin`, `media_update_many`, `media_delete`, `media_delete_sources` |
-| Теги | `tags_list`, `tag_save`, `tag_delete` |
-| Плейлисты | `playlists_list`, `playlist_get`, `playlist_validate`, `playlist_preview`, `playlist_explain`, `playlist_save`, `playlist_delete` |
-| Доступ по ссылке | `share_create`, `share_list`, `share_set_expiry`, `share_set_reshare`, `share_revoke`, `share_open`, `share_save`, `share_copy` |
+| Медиатека | `media_list`, `media_get`, `media_import_youtube`, `media_download`, `media_refresh`, `media_propose_replacement`, `media_proposals_list`, `media_proposal_apply`, `media_proposal_decline`, `media_replace_source`, `media_replace_sources`, `media_import_local`, `media_upload_begin`, `media_upload_status`, `media_update_many`, `media_delete`, `media_delete_many`, `media_delete_sources`, `media_set_visual`, `media_clear_visual`, `media_visual_upload_begin` |
+| Теги и классификация | `tags_list`, `tag_save`, `tag_delete`, `classification_preview`, `classification_apply`, `classification_undo`, `classification_latest` |
+| Плейлисты | `playlists_list`, `playlist_get`, `playlist_validate`, `playlist_preview`, `playlist_explain`, `playlist_save`, `playlist_edit_items`, `playlist_delete` |
+| Синхронизация YouTube | `youtube_sync_create`, `youtube_sync_get`, `youtube_sync_check`, `youtube_sync_apply`, `youtube_sync_edit`, `youtube_sync_preference`, `youtube_notices` |
+| Доступ по ссылке | `share_create`, `share_list`, `share_set_expiry`, `share_set_reshare`, `share_revoke`, `share_open`, `share_save`, `share_copy`, `shared_playlist_remove` |
+| Заметки и история | `notes_list`, `note_set`, `history_summary`, `history_attempts`, `history_preference`, `history_cleanup_preview`, `history_cleanup_confirm`, `history_reset` |
 | Задания | `jobs_list`, `job_get`, `job_cancel`, `job_retry` |
-| Перенос | `library_export`, `library_import_begin`, `library_import_apply` |
+| Место и журнал | `storage_usage`, `storage_cleanup`, `agent_usage` |
+| Перенос | `library_export_estimate`, `library_export`, `library_import_begin`, `library_import_local`, `library_import_apply` |
 
 `capabilities` возвращает JSON Schema PlaylistDefinition v1, семантику, пример,
 свои теги/плейлисты и ограничения. С `includeCatalog: false` агент получает схему и инструкции без справочника. Правила сначала validate/preview, затем save.
 Все виды audio/video допустимы вместе. Вычисление и причины совпадают с UI.
-`media_list` поддерживает query/tagId/kind/cursor и limit до 200; batch updates —
-до 200 изменений, local import — до 50 путей из `LOCAL_MEDIA_DIRS`.
+`media_list` поддерживает query/tagId/kind/cursor и limit до 200; local import — до 50 путей
+из `LOCAL_MEDIA_DIRS`. Пакетные вызовы — раздел «Пакеты» ниже.
 С `view: "summary"` инструмент `media_list` возвращает ID, название, тип, длительность и
 `audioQuality` (`label`, `class`, `format`). Фильтр `audioQuality` и сортировки `quality-desc`/`quality-asc`
 описаны в [media](media.md#качество-звука); `capabilities.quality` объясняет поля агенту.
@@ -89,44 +95,73 @@ ID карточки, название, теги, заметки, история,
 Прежний локальный файл можно снова выбрать его `sourceId` из `media_get`.
 
 `media_propose_replacement` сохраняет URL одного ролика и объяснение к своей
-записи. Предпросмотр, отклонение и подтверждение доступны в браузерной карточке.
-Заметки, попытки, сводка истории и браузерные задания с личным архивом
-не выдаются обычному MCP-клиенту. Произвольное условие или сортировку по истории
-нельзя применить, сохранить или импортировать через MCP/Bearer; состав уже
-заданного владельцем плейлиста остаётся доступен.
+записи. `media_proposals_list`, `media_proposal_apply` и `media_proposal_decline`
+вызывают те же `ReplacementActions` (`replacement.ts`), что и карточка сайта;
+непроверенную ссылку YouTube `media_proposal_apply` сначала проверяет.
+
+Личные данные открыты агенту (решение P02 задачи 30): `notes_list`/`note_set`
+(`notes.ts`), `history_*` (`HistoryActions` в `history.ts`, общий для сайта и MCP
+ключ подтверждения очистки), правила и сортировка по истории в
+`playlist_validate/preview/save/explain`. REST-маршруты сайта по Bearer-токену
+по-прежнему не принимают правила по истории. Личные резервные копии управляются
+отдельной настройкой `agentPrivateBackups` (задача 28).
 
 Файлы передаются обычным multipart, не base64 в MCP. `media_upload_begin` и
 `library_import_begin` выдают одноразовый URL на 15 минут, привязанный к owner;
-grants хранятся в памяти процесса, максимум 1000 ожидающих. Лимит файла — 2 ГиБ.
+grants хранятся в памяти процесса, максимум 5000 ожидающих на процесс. Лимит файла — 2 ГиБ.
 Для архива последовательность: begin → upload → job_get preview →
 library_import_apply → job_get. Применение требует previewJobId того же owner.
 
 Результаты инструментов — JSON в текстовом content. Ошибки имеют `isError=true`
 и `{error:{code,message}}`; недействительный Bearer отклоняется на HTTP-уровне.
 
+## Пакеты
+
+Массовое действие выполняется одним вызовом до 1000 записей (`MAX_BATCH_ITEMS`,
+решение P04). Мгновенные правки — всё или ничего, задания — отчёт по каждой записи.
+
+- `media_get({itemIds})` — до 200 карточек и `missing`.
+- `media_update_many` — до 1000 правок: `favorite`, `tagIds` целиком или
+  `addTagIds`/`removeTagIds`, исполнение. Одно чтение пачки, ответ `response`:
+  `summary` (по умолчанию), `ids`, `full`.
+- `media_delete_many({itemIds, confirm})` — `library.deleteItems` без снимка медиатеки:
+  читает только записи пачки и определения плейлистов.
+- `media_upload_begin({files[], operationId})` — до 1000 одноразовых ссылок.
+  `files[].itemId` добавляет файл источником существующей записи через
+  `importLocal(..., { itemId, applyReplacement })` (`upload-targets.ts`):
+  `makePreferred` (по умолчанию да), `retirePrevious` удаляет прежние локальные файлы
+  по правилам `media_delete_sources` (`removeSourcesTx`, защищённые остаются в `kept`).
+  Файл без звука/видео или длительности отклоняется `unplayable_upload`, прежний
+  источник не меняется. Итог — `media_upload_status(operationId)`; реестр в памяти
+  процесса живёт столько же, сколько ссылки (15 минут).
+- `media_replace_sources({changes[]})` — свои локальные `sourceId` одной транзакцией
+  (`applyLocalSources`), ссылки — по записи с общим `batchId`.
+- `media_download({itemIds})`, `media_set_visual({items})` — пакет заданий.
+
+Пакет заданий — обычные задания записей с общим `Job.batchId` (`job-batches.ts`).
+ID вида `batch-…` принимают `job_get` (сводка и итог по каждой записи), `job_cancel`
+и `job_retry` (повтор только упавших). Повтор вызова с тем же `operationId` возвращает
+ту же группу. `job_get` принимает `jobIds[]` и `waitMs` до 25 с: сервер ждёт смены
+состояния и опрашивает БД раз в секунду.
+
 ## Паритет с сайтом
 
 Правило (видение, 01.12.2026): всё, что владелец делает на сайте, агент делает через
-MCP на том же сервисе. Действие над выбранными записями принимает список.
-Исключение записывается явно, с причиной.
+MCP на том же сервисе. `parity.ts` сопоставляет каждый маршрут сайта с инструментами
+или с исключением; `parity.test.ts` падает, если маршрут или инструмент не учтены.
+`capabilities.parity` перечисляет исключения агенту.
 
-Предлагаемые исключения (ждут решения в [задаче 30](../features/30-agent-parity/product.md#p01-граница-паритета-и-исключения)):
-токены MCP, вход и выход, администрирование Kaname, состояние плеера во вкладке.
+Исключения (решение P01): вход/выход и регистрация, токены MCP, состояние плеера
+вкладки (громкость, очередь, позиция, запись попытки прослушивания), потоковая отдача
+медиа и обложек, администрирование Kaname.
 
-Текущее состояние: паритет пока не полный. На 01.12.2026 в MCP нет:
-- избранного;
-- загрузки файла в существующую карточку;
-- проверки и применения предложенной замены;
-- миграции классификации;
-- синхронизации плейлиста с YouTube;
-- удаления сохранённой общей подборки;
-- точечной правки состава плейлиста.
+## Журнал вызовов
 
-Только по одной записи работают `media_get`, `media_delete`, `media_replace_source`,
-`media_download`, `media_set_visual`, `media_upload_begin`. Заметки и история
-закрыты намеренно. Полная матрица и план закрытия — в
-[задаче 30](../features/30-agent-parity/product.md#матрица-паритета).
-Журнала вызовов MCP нет; сервер не логирует `/mcp`.
+`AgentCallJournal` (`agent-calls.ts`) копит в памяти счётчики по владельцу, дню и
+инструменту: вызовы, ошибки, суммарное и максимальное время, размер пакета. Раз в 5 с
+и при остановке сервера они попадают в `AgentCallDay`. Аргументы и содержимое не
+пишутся. Вызов дольше 2 с оставляет строку `mcp_slow_call` в stdout. Владелец читает
+журнал через `agent_usage`.
 
 ## Как проверить
 
@@ -136,6 +171,13 @@ MCP handler и проверяет отзыв токена; сервисные т
 transport с вызовами инструментов, реальным импортом,
 предпросмотром/объяснением, upload, job status и экспортом/применением архива.
 Изменения должны быть видны в сайте; чужие IDs и отозванный токен — отвергнуты.
+
+`mcp-parity.test.ts` вызывает новые пакетные инструменты через SDK:
+избранное, дельты тегов, удаление пачкой, загрузку в карточку, пакет заданий.
+`parity.test.ts` собирает таблицу маршрутов Fastify и падает, если маршрут или
+инструмент отсутствует в реестре `parity.ts`. `agent-observability.test.ts`
+проверяет один запрос к Kaname на серию вызовов, отзыв после минуты и агрегаты
+`agent_usage` без аргументов. `job-batches.test.ts` — пакеты заданий и повтор.
 
 `share-mcp.test.ts` подключает два клиента SDK по Streamable HTTP. Он проверяет
 выдачу и срок ссылки, сохранение чужой записи без файла, явное копирование,

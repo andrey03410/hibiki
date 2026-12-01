@@ -13,12 +13,16 @@ Redis, внешний брокер, встроенная LLM и ключи LLM-�
 | `packages/contracts/src/index.ts` | DTO, Zod-схемы, AST правил v1, настройки |
 | `packages/core/src/` | Чистые validator/resolver плейлистов и очередь |
 | `auth.ts` | Аккаунты, cookie-сессии, личные MCP-токены |
-| `history.ts`, `notes.ts` | Браузерные личные данные, сводка, CSV, явная очистка |
-| `replacement.ts`, `youtube-sync.ts` | Кандидаты источников, внешний состав, уведомления |
+| `history.ts`, `notes.ts` | Личные данные, сводка, CSV, явная очистка; `HistoryActions` — общий слой сайта и MCP |
+| `replacement.ts`, `youtube-sync.ts` | Кандидаты источников (`ReplacementActions`), внешний состав, уведомления |
+| `upload-targets.ts`, `source-removal.ts` | Загрузка в существующую карточку, пакетное удаление источников |
+| `playlist-edits.ts`, `classification.ts` | Пакетная правка ручного состава, разметка пачками |
 | `library.ts` | Items, источники, теги, плейлисты и настройки |
 | `media.ts` | Анализ, SHA-256, копирование и подготовка кодеков |
 | `youtube.ts` | Ограниченный адаптер yt-dlp/oEmbed |
 | `jobs.ts`, `portability.ts` | Долговечная работа и перенос библиотеки |
+| `job-batches.ts` | Пакеты заданий с общим `batchId`, идемпотентность по `operationId` |
+| `mcp.ts`, `parity.ts`, `agent-calls.ts` | Инструменты MCP, реестр паритета с сайтом, суточный журнал вызовов |
 | `apps/web/src/` | React-интерфейс и постоянный плеер |
 
 HTTP и MCP вызывают общие сервисы. Ядро получает данные библиотеки, не зависит
