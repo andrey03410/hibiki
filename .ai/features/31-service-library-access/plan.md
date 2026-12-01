@@ -29,7 +29,7 @@
   операция без флага → 409 `external_use` с деталями и без изменений; с флагом выполняется;
   загрузка-замена оставляет используемый файл источником; `setVisual` оставляет используемую
   дорожку; снятие отметки освобождает её.
-- [ ] **6. MCP.** Флаг `acknowledgeExternalUse`, `external_uses_list`, `externalUses` в
+- [x] **6. MCP.** Флаг `acknowledgeExternalUse`, `external_uses_list`, `externalUses` в
   `media_get`/`media_list view=full`, `capabilities.externalUses`, реестр паритета.
   Тесты: настоящий MCP-клиент — отказ `external_use` с `details`, повтор с флагом,
   пакетный список.

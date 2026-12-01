@@ -37,7 +37,7 @@ export const PARITY: Record<string, ParityEntry> = {
   "POST /api/library/page": tools("media_list"),
   "POST /api/library/section-covers": tools("media_list"),
   "GET /api/items": tools("media_list"),
-  "GET /api/items/:id": tools("media_get"),
+  "GET /api/items/:id": tools("media_get", "external_uses_list"),
   "PATCH /api/items/:id": tools("media_update_many"),
   "PATCH /api/items/:id/favorite": tools("media_update_many"),
   "POST /api/items/batch": tools("media_update_many"),

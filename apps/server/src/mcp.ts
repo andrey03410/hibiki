@@ -36,8 +36,14 @@ import { localEdit, modeSchema } from "./youtube-sync";
 import { listNotes, noteInput, noteTarget, setNote } from "./notes";
 import { checkUploadFiles, checkUploadTargets, uploadFileSchema, type UploadFileRequest } from "./upload-targets";
 import { hydrateLibraryItems, requireHistoryAccess } from "./library";
+import { guardExternalUse, listExternalUses } from "./external-uses";
+import { checkUploadExternalUse } from "./upload-targets";
 
 const id = z.string().min(1).max(256);
+/** One flag confirms a whole call, including a batch (feature 31, decision P04). */
+const ack = z.boolean().optional().describe(
+  "true только после того, как владелец увидел список externalUses из ошибки external_use и подтвердил действие");
+const EXTERNAL_USE_HINT = " Если запись используется другими сервисами, вызов вернёт external_use со списком проектов (error.details.items): покажите его владельцу и повторите с acknowledgeExternalUse: true только после его ответа.";
 /** Pending one-time upload links across all owners of this process. */
 const MAX_PENDING_UPLOADS = 5000;
 const doc = z.record(z.string(), z.unknown());
@@ -146,6 +152,7 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
                 code:
                   error instanceof HttpError ? error.code : "operation_failed",
                 message: e.message,
+                ...(error instanceof HttpError && error.details !== undefined && { details: error.details }),
               },
             }),
           };
@@ -195,6 +202,7 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
         batches: "Массовые действия — пакетом, не по одной записи: media_get(itemIds), media_update_many (до 1000; favorite, addTagIds/removeTagIds), media_delete_many, media_delete_sources, media_replace_sources, media_download(itemIds), media_set_visual(items). Задания пакета объединены id вида batch-…: job_get/job_cancel/job_retry принимают его. job_get(waitMs) ждёт завершения вместо частого опроса. operationId делает повтор безопасным.",
         parity: { rule: "Всё, что владелец делает на сайте, доступно через MCP, кроме перечисленных исключений.", exceptions: parityExceptions() },
         usage: "agent_usage показывает журнал своих вызовов по дням: число, ошибки, время и размер пакетов.",
+        externalUses: "Другие сервисы экосистемы (например, Douga) используют записи по ссылке, без копий. media_get и media_list view=full показывают externalUses (проекты: сервис, название, ссылка, draft/published), у источника — externalUse, если сервис использует именно этот файл; external_uses_list отдаёт то же по списку записей. Удаление записей и файлов, смена основного источника, назначение и снятие видеоряда сначала отвечают ошибкой external_use со списком error.details.items. Покажите список владельцу (опубликованные первыми) и повторите вызов с acknowledgeExternalUse: true только после его решения; один флаг подтверждает весь пакет. Подтверждённое действие выполняется, даже если в сервисе пропадёт звук. При замене прежний файл, который использует сервис, остаётся в карточке дополнительным источником.",
         visuals: "media_get возвращает visualRevision (для исходной записи 0). media_set_visual готовит видеопоток своего источника в задании job_get, media_visual_upload_begin принимает отдельный файл без новой карточки. Передайте expectedRevision. Статус загрузки — job_get, снятие — media_clear_visual.",
         quality:
           "Источник с локальным файлом содержит quality: container, bitrate (kb/s), audio {codec, format, class, name, label, profile, bitrate, sampleRate, bitDepth (только без потерь), channels} и video {codec, profile, width, height, fps, bitrate}. Подготовленная копия описывает оригинал в quality.origin. audioQuality записи — качество звука, который играет по умолчанию (для копии — оригинала). class: hires (без потерь, >16 бит или >48 кГц), lossless, lossy. media_list: audioQuality=[\"lossy\"|\"flac\"|\"hires.flac\", …] объединяет значения через «или»; sort=quality-desc/quality-asc (без потерь выше, с потерями по битрейту, записи без анализа в конце). Анализ уже загруженных файлов выполняется фоном.",
@@ -268,6 +276,13 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
     true,
   );
   tool(
+    "external_uses_list",
+    "Где другие сервисы (например, Douga) используют свои записи: проекты с названием, ссылкой и состоянием draft/published, а также ID файлов и видеорядов. itemIds (до 1000) сужает до записей, consumer — до одного сервиса",
+    { itemIds: z.array(id).min(1).max(MAX_BATCH_ITEMS).optional(), consumer: z.string().min(1).max(64).optional() },
+    (args: { itemIds?: string[]; consumer?: string }) => listExternalUses(s.db, ownerId, args),
+    true,
+  );
+  tool(
     "media_import_youtube",
     "Добавить ролик или каждый item YouTube-плейлиста; возвращает фоновое задание",
     { url: z.string().url() },
@@ -290,8 +305,8 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
   );
   tool(
     "media_replace_source",
-    "Сменить источник своей карточки. Укажите URL одного ролика YouTube или ID собственного источника. Для замены локальной версии по URL вернётся jobId.",
-    { itemId: id, url: z.string().max(4000).url().optional(), sourceId: id.optional(), clearVisualRevision:z.number().int().nonnegative().optional() },
+    "Сменить источник своей карточки. Укажите URL одного ролика YouTube или ID собственного источника. Для замены локальной версии по URL вернётся jobId." + EXTERNAL_USE_HINT,
+    { itemId: id, url: z.string().max(4000).url().optional(), sourceId: id.optional(), clearVisualRevision:z.number().int().nonnegative().optional(), acknowledgeExternalUse: ack },
     args => replaceSource(s.db, s.storageRoot, ownerId, args.itemId, args),
   );
   tool(
@@ -303,13 +318,16 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
         clearVisualRevision: z.number().int().nonnegative().optional(),
       }).strict()).min(1).max(MAX_BATCH_ITEMS),
       operationId: id.optional(),
+      acknowledgeExternalUse: ack,
     },
-    async ({ changes, operationId }: { changes: Array<{ itemId: string; url?: string; sourceId?: string; clearVisualRevision?: number }>; operationId?: string }) => {
+    async ({ changes, operationId, acknowledgeExternalUse }: { changes: Array<{ itemId: string; url?: string; sourceId?: string; clearVisualRevision?: number }>; operationId?: string; acknowledgeExternalUse?: boolean }) => {
       invariant(new Set(changes.map(change => change.itemId)).size === changes.length, 400, "duplicate_item",
         "Каждая запись может встречаться в пакете один раз");
       for (const change of changes)
         invariant(Boolean(change.url) !== Boolean(change.sourceId), 400, "replacement_target",
           `Для ${change.itemId} укажите один источник: url или sourceId`);
+      // One refusal lists every used record of the batch; each change checks again in its own transaction.
+      await guardExternalUse(s.db, ownerId, { itemIds: changes.map(change => change.itemId) }, acknowledgeExternalUse);
       const sourceIds = changes.flatMap(change => change.sourceId ? [change.sourceId] : []);
       const local = new Set((await s.db.source.findMany({
         where: { ownerId, id: { in: sourceIds }, provider: "local" }, select: { id: true },
@@ -317,12 +335,12 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
       const direct = changes.filter(change => change.sourceId && local.has(change.sourceId));
       const remote = changes.filter(change => !(change.sourceId && local.has(change.sourceId)));
       const applied = direct.length
-        ? await applyLocalSources(s.db, s.storageRoot, ownerId, direct as Array<{ itemId: string; sourceId: string; clearVisualRevision?: number }>)
+        ? await applyLocalSources(s.db, s.storageRoot, ownerId, direct as Array<{ itemId: string; sourceId: string; clearVisualRevision?: number }>, acknowledgeExternalUse)
         : [];
       const queued = remote.length
         ? await createJobBatch(s.db, ownerId, "replace-source", remote.map(change => ({
           itemId: change.itemId,
-          create: batchId => replaceSource(s.db, s.storageRoot, ownerId, change.itemId, change, batchId),
+          create: batchId => replaceSource(s.db, s.storageRoot, ownerId, change.itemId, { ...change, acknowledgeExternalUse }, batchId),
         })), operationId)
         : undefined;
       return { applied, ...(queued && { remote: queued }) };
@@ -395,36 +413,38 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
     soundSourceId: id.optional(),
     videoStreamIndex: z.number().int().nonnegative().optional(),
   };
-  tool("media_set_visual", "Взять только видеопоток своего источника и привязать его к звуку выбранной песни. items (до 1000) назначает видеоряд нескольким песням одним пакетным заданием.",
+  tool("media_set_visual", "Взять только видеопоток своего источника и привязать его к звуку выбранной песни. items (до 1000) назначает видеоряд нескольким песням одним пакетным заданием." + EXTERNAL_USE_HINT,
     {
-      ...visualMutation, itemId: id.optional(), expectedRevision: z.number().int().nonnegative().optional(),
+      ...visualMutation, itemId: id.optional(), expectedRevision: z.number().int().nonnegative().optional(), acknowledgeExternalUse: ack,
       soundSourceId: id.optional(), videoStreamIndex: z.number().int().nonnegative().optional(), visualSourceId: id.optional(),
       items: z.array(z.object({ ...visualInputs, visualSourceId: id }).strict()).min(1).max(MAX_BATCH_ITEMS).optional(),
-    }, async ({ items, ...single }: Record<string, any>) => {
+    }, async ({ items, acknowledgeExternalUse, ...single }: Record<string, any>) => {
       if (items) {
         invariant(!single.itemId, 400, "item_target", "Укажите itemId или items");
+        await guardExternalUse(s.db, ownerId, { itemIds: items.map((entry: { itemId: string }) => entry.itemId) }, acknowledgeExternalUse);
         return createJobBatch(s.db, ownerId, "visual-set", items.map((entry: Record<string, any>) => ({
           itemId: entry.itemId,
           create: (batchId: string) => {
             const { itemId, ...input } = entry;
-            return s.jobs.createVisualSource(ownerId, itemId, input as never, batchId);
+            return s.jobs.createVisualSource(ownerId, itemId, { ...input, acknowledgeExternalUse } as never, batchId);
           },
         })), single.operationId);
       }
       const { itemId, visualSourceId, expectedRevision, ...rest } = single;
       invariant(itemId && visualSourceId && expectedRevision !== undefined, 400, "visual_target",
         "Укажите itemId, visualSourceId и expectedRevision либо items");
-      const job = await s.jobs.createVisualSource(ownerId, itemId, { ...rest, visualSourceId, expectedRevision });
+      const job = await s.jobs.createVisualSource(ownerId, itemId, { ...rest, visualSourceId, expectedRevision, acknowledgeExternalUse });
       return { ...job, jobId: job.id };
     });
-  tool("media_clear_visual", "Снять назначенный видеоряд песни и вернуть исходное отображение",
-    visualMutation, ({ itemId, ...input }) => clearVisual(s.db, s.storageRoot, ownerId, itemId, input));
-  tool("media_visual_upload_begin", "Загрузить один клип по ссылке и связать его с песней. Отправьте multipart-поле file и проверьте job_get",
-    visualInputs, async (input) => {
+  tool("media_clear_visual", "Снять назначенный видеоряд песни и вернуть исходное отображение." + EXTERNAL_USE_HINT,
+    { ...visualMutation, acknowledgeExternalUse: ack }, ({ itemId, ...input }) => clearVisual(s.db, s.storageRoot, ownerId, itemId, input));
+  tool("media_visual_upload_begin", "Загрузить один клип по ссылке и связать его с песней. Отправьте multipart-поле file и проверьте job_get." + EXTERNAL_USE_HINT,
+    { ...visualInputs, acknowledgeExternalUse: ack }, async (input) => {
       const grant = visualGrant(ownerId, input.itemId, input);
       const job = await existingVisualUpload(s.db, ownerId, grant);
       if (job) return { jobId: job.id, operationId: grant.operationId, state: job.state, result: job.result };
       await checkVisualTarget(s.db, ownerId, input.itemId, input.expectedRevision);
+      await guardExternalUse(s.db, ownerId, { itemIds: [input.itemId] }, input.acknowledgeExternalUse);
       return beginUpload(false, grant);
     });
   tool(
@@ -433,8 +453,9 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
     {
       files: z.array(uploadFileSchema).min(1).max(MAX_BATCH_ITEMS).optional(),
       operationId: id.optional().describe("Повтор с тем же ID возвращает те же ссылки без новых grant"),
+      acknowledgeExternalUse: ack,
     },
-    async ({ files, operationId }: { files?: UploadFileRequest[]; operationId?: string }) => {
+    async ({ files, operationId, acknowledgeExternalUse }: { files?: UploadFileRequest[]; operationId?: string; acknowledgeExternalUse?: boolean }) => {
       if (!files) return beginUpload(false);
       checkUploadFiles(files);
       const operation = operationId ?? randomBytes(16).toString("hex");
@@ -442,6 +463,7 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
       const expires = known?.expires ?? Date.now() + 15 * 60000;
       if (!known) {
         await checkUploadTargets(s.db, ownerId, files);
+        await checkUploadExternalUse(s.db, ownerId, files, acknowledgeExternalUse);
         sweepGrants();
         invariant(s.uploadGrants.size + files.length <= MAX_PENDING_UPLOADS, 429, "upload_limit",
           `Сейчас можно получить не больше ${MAX_PENDING_UPLOADS - s.uploadGrants.size} ссылок загрузки`);
@@ -453,7 +475,7 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
           ownerId, expires, archive: false, batchKey: entry.key,
           ...(file.itemId && { target: {
             itemId: file.itemId, makePreferred: file.makePreferred, retirePrevious: file.retirePrevious,
-            clearVisualRevision: file.clearVisualRevision,
+            clearVisualRevision: file.clearVisualRevision, acknowledgeExternalUse,
           } }),
         });
       });
@@ -498,30 +520,32 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
   );
   tool(
     "media_delete",
-    "Удалить свой item, если нет прямых ссылок из плейлистов",
-    { itemId: id },
+    "Удалить свой item, если нет прямых ссылок из плейлистов." + EXTERNAL_USE_HINT,
+    { itemId: id, acknowledgeExternalUse: ack },
     async (args) => {
-      await s.library.deleteItem(ownerId, args.itemId);
+      await s.library.deleteItem(ownerId, args.itemId, args.acknowledgeExternalUse);
       return { ok: true };
     },
   );
   tool(
     "media_delete_many",
-    "Удалить несколько своих записей (до 1000) вместе с их неиспользуемыми файлами. Все удаляются вместе или ни одна; запись из правил плейлистов не удаляется. Отмены нет.",
+    "Удалить несколько своих записей (до 1000) вместе с их неиспользуемыми файлами. Все удаляются вместе или ни одна; запись из правил плейлистов не удаляется. Отмены нет." + EXTERNAL_USE_HINT,
     {
       itemIds: z.array(id).min(1).max(MAX_BATCH_ITEMS),
       confirm: z.literal(true).describe("Подтверждение безвозвратного удаления записей"),
+      acknowledgeExternalUse: ack,
     },
-    ({ itemIds }) => s.library.deleteItems(ownerId, itemIds),
+    ({ itemIds, acknowledgeExternalUse }) => s.library.deleteItems(ownerId, itemIds, { acknowledgeExternalUse }),
   );
   tool(
     "media_delete_sources",
-    "Удалить локальные файлы-источники своих записей, сохраняя записи, теги, плейлисты, историю и ссылки. Например, прежний MP3 после загрузки FLAC. Все пары выполняются вместе или ни одна. Нельзя удалить последний доступный источник, оригинал подготовленной копии и звук видеоряда; ссылки YouTube не удаляются. Если удаляется основной источник, основным становится лучший оставшийся. Файл уходит с диска и из квоты, когда на него больше ничто не ссылается; отмены нет.",
+    "Удалить локальные файлы-источники своих записей, сохраняя записи, теги, плейлисты, историю и ссылки. Например, прежний MP3 после загрузки FLAC. Все пары выполняются вместе или ни одна. Нельзя удалить последний доступный источник, оригинал подготовленной копии и звук видеоряда; ссылки YouTube не удаляются. Если удаляется основной источник, основным становится лучший оставшийся. Файл уходит с диска и из квоты, когда на него больше ничто не ссылается; отмены нет." + EXTERNAL_USE_HINT,
     {
       sources: z.array(z.object({ itemId: id, sourceId: id })).min(1).max(MAX_SOURCE_DELETIONS),
       confirm: z.literal(true).describe("Подтверждение безвозвратного удаления файлов"),
+      acknowledgeExternalUse: ack,
     },
-    (args) => deleteSources(s.db, s.storageRoot, ownerId, args.sources),
+    (args) => deleteSources(s.db, s.storageRoot, ownerId, args.sources, { acknowledgeExternalUse: args.acknowledgeExternalUse }),
   );
   tool(
     "tags_list",
@@ -707,12 +731,13 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
   );
   tool(
     "media_proposal_apply",
-    "Применить предложенную замену, как кнопка «Подтвердить» в карточке. Ссылку YouTube сервер сначала проверяет. Для записи с видеорядом укажите clearVisualRevision",
-    { itemId: id, proposalId: id, clearVisualRevision: z.number().int().nonnegative().optional() },
-    async ({ itemId, proposalId, clearVisualRevision }) => {
+    "Применить предложенную замену, как кнопка «Подтвердить» в карточке. Ссылку YouTube сервер сначала проверяет. Для записи с видеорядом укажите clearVisualRevision." + EXTERNAL_USE_HINT,
+    { itemId: id, proposalId: id, clearVisualRevision: z.number().int().nonnegative().optional(), acknowledgeExternalUse: ack },
+    async ({ itemId, proposalId, clearVisualRevision, acknowledgeExternalUse }) => {
       const pending = (await s.replacements.list(ownerId, itemId)).find(row => row.id === proposalId);
+      if (pending) await guardExternalUse(s.db, ownerId, { itemIds: [itemId] }, acknowledgeExternalUse);
       if (pending?.kind === "youtube" && !pending.preview) await s.replacements.checkYoutube(ownerId, itemId, proposalId);
-      return s.replacements.confirm(ownerId, itemId, proposalId, clearVisualRevision);
+      return s.replacements.confirm(ownerId, itemId, proposalId, clearVisualRevision, acknowledgeExternalUse);
     },
   );
   tool(
