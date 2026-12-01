@@ -8,6 +8,8 @@ export class ApiError extends Error {
     public code: string,
     message: string,
     public status?: number,
+    /** Machine-readable context of the refusal, e.g. the list of an external_use warning. */
+    public details?: unknown,
   ) {
     super(message);
   }
@@ -26,6 +28,7 @@ export async function apiResponse(path: string, options: RequestInit = {}): Prom
       data?.error?.code ?? "REQUEST_FAILED",
       data?.error?.message ?? `Не удалось выполнить запрос (${response.status})`,
       response.status,
+      data?.error?.details,
     );
   }
   return response;

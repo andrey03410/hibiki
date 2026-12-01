@@ -23,6 +23,8 @@ export type DrawerTab = "tags" | "about" | "sources" | "visual" | "history";
 export type DrawerPanels = {
   favorite: ReactNode;
   shared: ReactNode;
+  /** Projects of connected services that use the record (feature 31). */
+  external?: ReactNode;
   note: ReactNode;
   sources: ReactNode;
   visual: ReactNode;
@@ -122,6 +124,7 @@ function DrawerBody({ item, catalog, onClose, onPrev, onNext, onPlay, initialTab
       <button type="button" className="icon-button drawer-close" aria-label="Закрыть" onClick={onClose}><X size={18} /></button>
     </header>
     {panels.shared}
+    {panels.external}
     <div className="ds-tabs" role="tablist">
       {([["tags", <><Tags size={14} />Разметка</>], ["about", "Название и заметка"], ["sources", `Источники${sourceCount ? " · " + sourceCount : ""}`],
         ["visual", "Видеоряд"], ["history", "История"]] as const).map(([id, label]) =>

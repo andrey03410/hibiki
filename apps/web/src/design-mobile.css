@@ -457,4 +457,7 @@
   /* portrait fullscreen: the square cover fits the width, landscape: the height */
   :is(.watch-stage:fullscreen, .watch-stage.is-viewport-fullscreen) .audio-cover { height: auto; width: min(84vw, 56svh); }
   .app-shell:has(.watch-stage.is-viewport-fullscreen) .mini-player { display: none; }
+  /* Feature 31: project links of connected services are full-width touch targets. */
+  .external-use-list a { min-height: var(--touch); }
+  .external-uses-panel { margin: 0 16px; }
 }

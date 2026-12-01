@@ -3,6 +3,8 @@ import type { ItemDto, JobDto, SourceDto } from "@hibiki/contracts";
 import { api, formatDuration } from "./api";
 import { ItemSelect } from "./ItemPicker";
 import { donorVideoFiles, offeredStreams } from "./visual-editor-model";
+import { useExternalUseGuard } from "./ExternalUseGuard";
+import { acknowledgedPath, itemExternalUses } from "./external-use";
 
 function sourceName(source: SourceDto, index: number) {
   return `Файл ${index + 1} · ${source.mime ?? "Локальный файл"}`;
@@ -10,6 +12,7 @@ function sourceName(source: SourceDto, index: number) {
 
 export function VisualEditor({ item, reload }: { item: ItemDto; reload: () => Promise<void> }) {
   const path = `/items/${encodeURIComponent(item.id)}`;
+  const guard = useExternalUseGuard("Песня используется в других сервисах", "Изменить всё равно");
   const storageKey = `hibiki.visual.job.${item.id}`;
   const heading = useId();
   const [updated, setUpdated] = useState(item);
@@ -92,9 +95,12 @@ export function VisualEditor({ item, reload }: { item: ItemDto; reload: () => Pr
     setNotice("");
     const expectedRevision = current.visualRevision ?? current.visual?.revision ?? 0;
     const soundSourceId = soundId || assignedSound?.id;
+    const known = itemExternalUses(current);
+    const ack = (acknowledged: boolean) => acknowledged ? { acknowledgeExternalUse: true } : {};
     try {
       if (remove) {
-        await api(path + "/visual", "DELETE", {expectedRevision});
+        const done = await guard.run(acknowledged => api(path + "/visual", "DELETE", {expectedRevision, ...ack(acknowledged)}), known);
+        if (done === undefined) return;
         setUpdated(await api<ItemDto>(path));
         setEditing(false);
         setNotice("Оригинал восстановлен.");
@@ -102,7 +108,7 @@ export function VisualEditor({ item, reload }: { item: ItemDto; reload: () => Pr
         return;
       }
       const options = {expectedRevision, soundSourceId, ...(streamIndex && {videoStreamIndex: Number(streamIndex)})};
-      let job: JobDto;
+      let job: JobDto | undefined;
       if (mode === "file") {
         if (!file) return;
         const form = new FormData();
@@ -110,10 +116,12 @@ export function VisualEditor({ item, reload }: { item: ItemDto; reload: () => Pr
         const query = new URLSearchParams({expectedRevision: String(expectedRevision)});
         if (streamIndex) query.set("videoStreamIndex", streamIndex);
         if (soundSourceId) query.set("soundSourceId", soundSourceId);
-        job = await api<JobDto>(path + "/visual/upload?" + query, "POST", form);
+        job = await guard.run(acknowledged => api<JobDto>(acknowledgedPath(path + "/visual/upload?" + query, acknowledged), "POST", form), known);
       } else {
-        job = await api<JobDto>(path + "/visual/prepare", "POST", {...options, visualSourceId: donorSource?.id});
+        job = await guard.run(acknowledged => api<JobDto>(path + "/visual/prepare", "POST",
+          {...options, visualSourceId: donorSource?.id, ...ack(acknowledged)}), known);
       }
+      if (!job) return;
       sessionStorage.setItem(storageKey, job.id);
       setJobId(job.id);
       setPollError(false);
@@ -123,6 +131,7 @@ export function VisualEditor({ item, reload }: { item: ItemDto; reload: () => Pr
     } finally { setBusy(false); }
   }
   return <section className="source-replacement" aria-labelledby={heading}>
+    {guard.dialog}
     <h3 id={heading}>Видеоряд</h3>
     <p className="small">Звук · {assignedSound ? sourceName(assignedSound, soundFiles.indexOf(assignedSound)) : "Нужен свой файл со звуком"}</p>
     <p className="small">Видеоряд · {current.visual ? `Клип · ${formatDuration(current.visual.duration)}` : current.kind === "video" ? "Исходное видео" : "Обложка записи"}</p>
