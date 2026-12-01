@@ -53,6 +53,11 @@ describe("project marks", () => {
     expect(await f.db.externalUse.count({ where: { ownerId: f.userId } })).toBe(0);
   });
 
+  it("finds the marks of a deleted record by an index led by itemId", async () => {
+    const plan = await f.db.$queryRawUnsafe<{ detail: string }[]>(`EXPLAIN QUERY PLAN DELETE FROM "ExternalUse" WHERE "itemId" = 'x'`);
+    expect(plan.map(row => row.detail).join(" ")).toMatch(/USING (COVERING )?INDEX ExternalUse_itemId_idx/);
+  });
+
   it("forgets the marks of a deleted record", async () => {
     await f.call("PUT", "projects/p1/uses", project([{ itemId: f.plain.id }, { itemId: f.song.id }]));
     await f.db.item.delete({ where: { id: f.plain.id } });
