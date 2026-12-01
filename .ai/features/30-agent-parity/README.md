@@ -2,11 +2,11 @@
 id: 30
 title: Агент умеет всё, что сайт, и работает пакетами
 track: product
-stage: review
+stage: merged
 branch: codex/30-agent-parity
-pr:
+pr: https://github.com/andrey03410/hibiki/pull/48
 started: 2026-12-01
-merged:
+merged: 2026-12-01
 ---
 
 # 30. Агент умеет всё, что сайт, и работает пакетами
@@ -27,8 +27,8 @@ merged:
 - [x] Техника — [tech.md](tech.md)
 - [x] План — [plan.md](plan.md)
 - [x] Реализация и QG — [verify.md](verify.md)
-- [ ] Проверка владельцем
-- [ ] Влито
+- [x] Проверка владельцем — автономный режим, без гейта
+- [x] Влито — [PR №48](https://github.com/andrey03410/hibiki/pull/48)
 
 ## Хвосты
 
