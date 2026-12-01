@@ -37,7 +37,7 @@ describe("HTTP and MCP isolation", () => {
     expect(response.statusCode).toBe(200);
     return response.cookies[0].value;
   }
-  it("does not turn an API token into an ad-hoc private history query", async () => {
+  it("keeps history queries off the REST API for tokens and opens them to MCP (P02)", async () => {
     const item = (await ctx.library.upsertYoutube(ctx.userId, { externalId: "abcdefghijk" })).item;
     await ctx.db.listeningSummary.create({
       data: { itemId: item.id, ownerId: ctx.userId, launches: 2, skipped: 2 },
@@ -67,7 +67,9 @@ describe("HTTP and MCP isolation", () => {
         name: "playlist_preview", arguments: { definition },
       } },
     });
-    expect(mcp.json().result.isError).toBe(true);
+    // Owner decision P02 (2026-12-01): the agent works with personal history over MCP.
+    expect(mcp.json().result.isError).toBeFalsy();
+    expect(JSON.parse(mcp.json().result.content[0].text).items.map((entry: { id: string }) => entry.id)).toEqual([item.id]);
     const saved = await app.inject({
       ...browser, method: "POST", url: "/api/playlists", payload: { definition, title: "Private" },
     });
@@ -76,7 +78,7 @@ describe("HTTP and MCP isolation", () => {
     expect(resolved.json().items.map((entry: { id: string }) => entry.id)).toEqual([item.id]);
     expect(resolved.json().items[0]).not.toHaveProperty("history");
   });
-  it("exposes only selected membership of stored private playlists, including in compositions", async () => {
+  it("hides history reasons from REST tokens while MCP explains them (P02)", async () => {
     const included = (await ctx.library.upsertYoutube(ctx.userId, { externalId: "abcdefghijk" })).item;
     const outside = (await ctx.library.upsertYoutube(ctx.userId, { externalId: "lmnopqrstuv" })).item;
     await ctx.db.listeningSummary.create({
@@ -108,8 +110,8 @@ describe("HTTP and MCP isolation", () => {
         name: "playlist_explain", arguments: { playlistId: saved.id, itemId: outside.id },
       } },
     });
-    expect(JSON.parse(explanation.json().result.content[0].text)).toEqual({
-      included: false, reasons: [], excluded: null,
+    expect(JSON.parse(explanation.json().result.content[0].text)).toMatchObject({
+      included: false, reasons: [], excluded: { id: outside.id, reasons: expect.arrayContaining(["Быстрых пропусков не меньше 2"]) },
     });
   });
   it("requires authentication, rejects cross-origin writes and guards file Range access", async () => {
