@@ -42,7 +42,7 @@ import type {
 import { MAX_BATCH_ITEMS, missingClassification, playbackModeSchema, playlistDefinitionSchema } from "@hibiki/contracts";
 import { collectReferences, InvalidPlaylistError, resolvePlaylist, usesPrivateHistory } from "@hibiki/core";
 
-import { decorateExternalUses, guardExternalUse, releaseKeptTracks } from "./external-uses";
+import { decorateExternalUses, guardExternalUse, releaseKeptTracks, tracksFreedBy } from "./external-uses";
 import { listTags, tagDto, saveTag } from "./taxonomy";
 import { decorateSharedItems } from "./sharing";
 
@@ -968,7 +968,10 @@ export class LibraryService {
         "item_in_use",
         `Медиа используется в плейлистах: ${uses.map((p) => p.title).join(", ")}`,
       );
-      await guardExternalUse(tx, ownerId, { itemIds: ids }, acknowledgeExternalUse);
+      const visuals = await tx.itemVisual.findMany({ where: { itemId: { in: ids } } });
+      await guardExternalUse(tx, ownerId, {
+        itemIds: ids, visualTrackIds: await tracksFreedBy(tx, ownerId, visuals.map(visual => visual.visualTrackId), ids),
+      }, acknowledgeExternalUse);
       for (const playlist of playlists) {
         if (!playlist.definition.manualOrder?.some(id => wanted.has(id))) continue;
         const definition = {
@@ -987,7 +990,6 @@ export class LibraryService {
       const sources = await tx.source.findMany({
         where: { ownerId, itemId: { in: ids } }, select: { fileId: true, file: { select: { hash: true } } },
       });
-      const visuals = await tx.itemVisual.findMany({ where: { itemId: { in: ids } } });
       // Tracks kept only for a service's mark on these items go together with the marks.
       const kept = (await tx.externalUse.findMany({ where: { ownerId, itemId: { in: ids }, visualTrackId: { not: null } },
         select: { visualTrackId: true } })).map(row => row.visualTrackId!);

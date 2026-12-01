@@ -185,6 +185,26 @@ describe("visual track of a used song", () => {
     expect(await f.db.visualTrack.count()).toBe(0);
   });
 
+  it("warns with the projects of another record that uses the track an explicit change frees", async () => {
+    const second = (await f.library.importLocal(f.userId, await wavFile("second.wav", 6), { title: "Second" })).item;
+    const assign = (itemId: string) => f.app.inject({ method: "PUT", url: `/api/items/${itemId}/visual`, cookies,
+      payload: { expectedRevision: 0, visualSourceId: f.clip.sources[0]!.id } });
+    expect((await assign(f.song.id)).statusCode).toBe(200);
+    expect((await assign(second.id)).statusCode).toBe(200);
+    const track = (await f.db.itemVisual.findUniqueOrThrow({ where: { itemId: f.song.id } })).visualTrackId;
+    expect((await f.db.itemVisual.findUniqueOrThrow({ where: { itemId: second.id } })).visualTrackId).toBe(track);
+    await use([{ itemId: f.plain.id, visualTrackId: track }]);
+    // The second song still shows the track, so clearing the first frees nothing: no question.
+    expect((await site("DELETE", url(), { expectedRevision: 1 })).statusCode).toBe(200);
+    const clear = `/items/${second.id}/visual`;
+    expect(refusal(await site("DELETE", clear, { expectedRevision: 1 })).map(item => item.itemId)).toEqual([f.plain.id]);
+    await expect(f.library.deleteItems(f.userId, [second.id]))
+      .rejects.toMatchObject({ code: "external_use", details: { items: [{ itemId: f.plain.id }] } });
+    expect(await f.db.visualTrack.count({ where: { id: track } })).toBe(1);
+    expect((await site("DELETE", clear, { expectedRevision: 1, acknowledgeExternalUse: true })).statusCode).toBe(200);
+    expect(await f.db.visualTrack.count({ where: { id: track } })).toBe(0);
+  });
+
   it("asks before a visual upload link", async () => {
     await use([{ itemId: f.song.id }]);
     const response = await f.app.inject({

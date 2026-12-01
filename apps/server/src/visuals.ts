@@ -25,7 +25,7 @@ import {
 } from "./kaname";
 import { discardReservation, lockStorage, recoverWriters } from "./storage-writer";
 import { retireUnusedFiles } from "./file-retirement";
-import { externallyUsedTrack, guardExternalUse } from "./external-uses";
+import { externallyUsedTrack, guardExternalUse, tracksFreedBy } from "./external-uses";
 
 type Tx = Prisma.TransactionClient;
 type Input = { expectedRevision: number; operationId?: string; acknowledgeExternalUse?: boolean };
@@ -127,7 +127,9 @@ export async function clearVisual(db: Db, _root: string, ownerId: string, itemId
     const old = await tx.itemVisual.findUnique({ where: { itemId } });
     const revision = input.expectedRevision + Number(!!old);
     if (old) {
-      await guardExternalUse(tx, ownerId, { itemIds: [itemId] }, input.acknowledgeExternalUse);
+      await guardExternalUse(tx, ownerId, {
+        itemIds: [itemId], visualTrackIds: await tracksFreedBy(tx, ownerId, [old.visualTrackId], [itemId]),
+      }, input.acknowledgeExternalUse);
       await tx.itemVisual.delete({ where: { itemId } });
       await tx.item.update({ where: { id: itemId }, data: { visualRevision: revision } });
       await cleanupPreviousVisual(tx, ownerId, old, false);

@@ -83,6 +83,19 @@ export async function guardExternalUse(tx: Tx, ownerId: string, impact: External
     { items } satisfies ExternalUseDetails);
 }
 
+/**
+ * Visual tracks an explicit change frees: no record outside `leaving` shows them. Their marks,
+ * possibly on other records sharing the track by signature, belong in the warning.
+ */
+export async function tracksFreedBy(tx: Tx, ownerId: string, trackIds: string[], leaving: string[]) {
+  const freed: string[] = [];
+  for (const part of chunks([...new Set(trackIds)]))
+    for (const track of await tx.visualTrack.findMany({
+      where: { id: { in: part }, ownerId, assignments: { none: { itemId: { notIn: leaving } } } }, select: { id: true },
+    })) freed.push(track.id);
+  return freed;
+}
+
 /** File ids of the owner that a connected service refers to; such files are not freed as a side effect. */
 export async function externallyUsedFiles(tx: Tx, ownerId: string, fileIds: string[]) {
   const used = new Set<string>();
