@@ -2,7 +2,7 @@
 id: 31
 title: Медиатека Hibiki для других сервисов
 track: product
-stage: tech
+stage: plan
 branch: codex/31-service-library-access
 pr:
 started: 2026-12-01
@@ -23,7 +23,7 @@ merged:
 
 - [x] Бриф — [brief.md](brief.md)
 - [x] Продукт — [product.md](product.md)
-- [ ] Техника — [tech.md](tech.md)
+- [x] Техника — [tech.md](tech.md)
 - [ ] План — [plan.md](plan.md)
 - [ ] Реализация и QG — [verify.md](verify.md)
 - [ ] Проверка владельцем — автономный режим, без гейта
