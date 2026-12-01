@@ -69,11 +69,15 @@ handle /mcp {
 
 ## Сервисы-потребители и `/internal`
 
-С задачи 31 Douga читает медиатеку по `http://hibiki:8790/internal/consumer/v1` с ключом `CONSUMER_DOUGA_TOKEN` (выдаёт `python3 /srv/kaname/link_sites.py douga hibiki`, переносит `enable-site.py hibiki --activate`). Снаружи маршруты `/internal/*` не нужны: в блоке Hibiki на порту 8443, как и у Kaname, перед `import app_site` закрой их.
+С задачи 31 Douga читает медиатеку по `http://hibiki:8790/internal/consumer/v1` с ключом `CONSUMER_DOUGA_TOKEN` (выдаёт `python3 /srv/kaname/link_sites.py douga hibiki`, переносит `enable-site.py hibiki --activate`). Снаружи маршруты `/internal/*` не нужны: в блоке Hibiki на порту 8443 (и в блоке Douga на 8444) закрой их перед `handle /mcp`.
 
 ```caddyfile
 @internal path /internal/*
-respond @internal 404
+handle @internal {
+    respond 404
+}
 ```
+
+Именно `handle`, а не голый `respond`: в блоке Hibiki есть общий `handle { import app_site … }`, а Caddy выполняет `respond` после всех `handle`, поэтому голый `respond` не сработал бы.
 
 Kaname и Douga обращаются к `/internal/*` напрямую по сети `friends_default`, мимо Caddy. После выкладки проверь из контейнера Douga `GET http://hibiki:8790/internal/consumer/v1/capabilities` с ключом (200) и снаружи `https://<host>:8443/internal/consumer/v1/capabilities` (404).
