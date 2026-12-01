@@ -227,6 +227,8 @@ export interface LibraryCardOverviewDto extends Omit<LibraryOverviewDto, "playli
   countsKey?: string;
   /** Records per quality `class` and `class.format` in the whole library. */
   audioCounts?: Record<string, number>;
+  /** Changes with marks of connected services; the site reloads its rows (feature 31). */
+  usageRevision?: number;
 }
 /** Rows follow the same order as the active tag directory used by compact cards. */
 export type LibraryDirectoryRow = [

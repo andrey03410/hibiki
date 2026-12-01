@@ -685,11 +685,12 @@ export function registerLibraryPages(app: FastifyInstance, db: Db, library: Libr
     const cardsOnly = request.query.playlists === "summary";
     const compact = cardsOnly && request.query.format === "compact";
     const result = await db.$transaction(async tx => {
-      const state = await tx.user.findUniqueOrThrow({ where: { id: ownerId }, select: { libraryRevision: true, overviewRevision: true } });
-      const token = createHash("sha256").update(JSON.stringify([ownerId, cardsOnly, state.libraryRevision, state.overviewRevision])).digest("hex").slice(0, 32);
+      const state = await tx.user.findUniqueOrThrow({ where: { id: ownerId }, select: { libraryRevision: true, overviewRevision: true, usageRevision: true } });
+      const token = createHash("sha256").update(JSON.stringify([ownerId, cardsOnly, state.libraryRevision, state.overviewRevision, state.usageRevision])).digest("hex").slice(0, 32);
       if (request.query.since === token) return null;
       if (compact && compactSummary?.token === token) return compactSummary.json;
-      return overview(tx, ownerId, cardsOnly, String(state.libraryRevision), token);
+      // Rows are built per request; usageRevision tells the browser to reload them for new service marks.
+      return { ...await overview(tx, ownerId, cardsOnly, String(state.libraryRevision), token), usageRevision: state.usageRevision };
     });
     if (!result) return reply.code(204).send();
     if (typeof result === "string") return reply.type("application/json").send(result);

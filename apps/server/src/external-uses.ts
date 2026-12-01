@@ -142,8 +142,9 @@ export async function replaceProjectUses(db: Db, ownerId: string, consumer: stri
           id: randomUUID(), ownerId, consumer, projectId, projectTitle: input.title, projectUrl: input.url, state: input.state,
           itemId: use.itemId, fileId: use.fileId ?? null, visualTrackId: use.visualTrackId ?? null,
         })) });
-      // Site pages are cached by library revision; the badges change with the marks.
-      if (changedSet) await tx.user.update({ where: { id: ownerId }, data: { libraryRevision: { increment: 1 } } });
+      // The site refreshes its rows by the usage revision; the library revision (previews,
+      // batch edits, playlist counts) does not depend on marks.
+      await tx.user.update({ where: { id: ownerId }, data: { usageRevision: { increment: 1 } } });
     }
     const dropped = previous.flatMap(row => row.visualTrackId && !kept.some(use => use.visualTrackId === row.visualTrackId) ? [row.visualTrackId] : []);
     const released = dropped.length ? await releaseKeptTracks(tx, ownerId, dropped) : { count: 0 };

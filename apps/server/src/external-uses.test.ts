@@ -87,3 +87,29 @@ describe("reference check", () => {
     expect((await f.call("POST", "refs/check", { refs: Array.from({ length: 5001 }, () => ({ itemId: "x" })) })).statusCode).toBe(400);
   });
 });
+
+describe("site freshness", () => {
+  it("keeps the library revision and refreshes the overview through a usage revision", async () => {
+    const cookies = { hibiki_session: await f.app.auth.createSession(f.userId) };
+    const revisions = () => f.db.user.findUniqueOrThrow({ where: { id: f.userId }, select: { libraryRevision: true, usageRevision: true } });
+    const overview = (since?: string) => f.app.inject({ method: "GET", cookies,
+      url: "/api/library/overview?playlists=summary" + (since ? "&since=" + since : "") });
+    const first = (await overview()).json();
+    const before = await revisions();
+    const body = (title: string) => ({ title, url: "https://douga.example/p/1", state: "draft", uses: [{ itemId: f.song.id }] });
+    await f.call("PUT", "projects/p1/uses", body("Пикер"));
+    const after = await revisions();
+    expect(after.libraryRevision).toBe(before.libraryRevision);
+    expect(after.usageRevision).toBe(before.usageRevision + 1);
+    const second = await overview(first.overviewToken);
+    expect(second.statusCode).toBe(200);
+    expect(second.json()).toMatchObject({ revision: first.revision, usageRevision: after.usageRevision });
+    await f.call("PUT", "projects/p1/uses", body("Пикер"));
+    expect((await revisions()).usageRevision).toBe(after.usageRevision);
+    expect((await overview(second.json().overviewToken)).statusCode).toBe(204);
+    await f.call("PUT", "projects/p1/uses", body("Пикер цундере"));
+    expect((await revisions()).usageRevision).toBe(after.usageRevision + 1);
+    await f.call("DELETE", "projects/p1/uses");
+    expect(await revisions()).toEqual({ libraryRevision: before.libraryRevision, usageRevision: after.usageRevision + 2 });
+  });
+});

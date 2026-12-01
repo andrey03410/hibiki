@@ -710,7 +710,7 @@ const LibraryPage = React.memo(function LibraryPage({ userId, search }: { userId
     pages.open(filters, previousFilters.current);
     previousFilters.current = filters;
     return pages.cancel;
-  }, [pages, filters, overview.revision]);
+  }, [pages, filters, overview.revision, overview.usageRevision]);
   const watchesAvailability = !!(filters.availability || filters.provider);
   const showsShared = items.some(item => item.shared);
   useEffect(() => {

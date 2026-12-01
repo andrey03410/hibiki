@@ -12,6 +12,8 @@ model User {
   passwordHash String
   libraryRevision Int @default(0)
   overviewRevision Int @default(0)
+  /// Changes with the marks of connected services (feature 31); library caches do not depend on it.
+  usageRevision Int @default(0)
   createdAt DateTime @default(now())
   kanameIssuer String?
   kanameSubject String?
