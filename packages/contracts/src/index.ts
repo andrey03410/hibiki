@@ -715,6 +715,8 @@ export interface ExternalUseDto {
   projectTitle: string;
   url: string;
   state: "draft" | "published";
+  /** Files of this record the project refers to, when it names exact files. */
+  fileIds?: string[];
 }
 /** Details of the `external_use` refusal: the affected records and where they are used. */
 export interface ExternalUseDetails {

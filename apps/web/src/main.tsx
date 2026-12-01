@@ -104,7 +104,7 @@ import { NoteEditor, NoteIndicator, NotesContext, NotesLoadError, useNotes, useN
 import { noteFor } from "./note-model.ts";
 import { SharedItemStatus, useSavedSharedPlaylists } from "./LibrarySharing";
 import { ExternalUsesPanel, ExternalUseWarning } from "./ExternalUseGuard";
-import { acknowledgedPath, externalUseBadge, externalUseItems, itemExternalUses, type ExternalUseItem } from "./external-use";
+import { acknowledgedPath, externalUseBadge, externalUseItems, itemExternalUses, sourceExternalUses, type ExternalUseItem } from "./external-use";
 import { issueShare, kanameLoginHref } from "./sharing-model";
 import { overviewInterval, activeJobsInterval, pollWhileVisible } from "./use-sharing-request";
 import { YoutubeSyncNotifications } from "./YoutubeNotifications";
@@ -1377,7 +1377,7 @@ function DeleteSource({ item, source, refresh }: { item: ItemDto; source: Source
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [uses, setUses] = useState<ExternalUseItem[] | null>(null);
-  const warning = uses ?? (source.externalUse ? itemExternalUses(item) : []);
+  const warning = uses ?? sourceExternalUses(item, source);
   const blocked = deleteSourceBlock(item, source);
   if (blocked === "hidden") return null;
   const name = [source.quality?.audio?.label ?? source.quality?.container ?? "Локальный файл",

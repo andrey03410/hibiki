@@ -49,6 +49,14 @@ export function externalUseBadge(uses: ExternalUseDto[] | undefined) {
   };
 }
 
+/** Projects that use exactly this file; an empty list leaves the server's refusal to name them. */
+export function sourceExternalUses(item: Pick<ItemDto, "id" | "title" | "externalUses">,
+  source: { fileId?: string; externalUse?: true }): ExternalUseItem[] {
+  if (!source.externalUse || !source.fileId) return [];
+  const uses = item.externalUses?.filter(use => use.fileIds?.includes(source.fileId!)) ?? [];
+  return uses.length ? [{ itemId: item.id, title: item.title, uses }] : [];
+}
+
 export function itemExternalUses(item: Pick<ItemDto, "id" | "title" | "externalUses">): ExternalUseItem[] {
   return item.externalUses?.length ? [{ itemId: item.id, title: item.title, uses: item.externalUses }] : [];
 }

@@ -38,6 +38,7 @@ it("refuses changes of used records with the list and carries them out with one 
   expect(refused.error.details.items[0].uses[0]).toEqual({
     consumer: "douga", consumerTitle: "Douga", projectId: "p1", projectTitle: "Топ Umineko",
     url: "https://douga.example/p/p1", state: "published",
+    ...(refused.error.details.items[0].itemId === f.song.id && { fileIds: [f.song.sources[0]!.fileId] }),
   });
   expect(await f.db.item.count({ where: { ownerId: f.userId } })).toBe(3);
   const extra = join(f.root, "extra.wav");

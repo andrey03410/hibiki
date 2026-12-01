@@ -26,10 +26,15 @@ function useDto(row: UseRow): ExternalUseDto {
     projectTitle: row.projectTitle, url: row.projectUrl, state: row.state === "published" ? "published" : "draft",
   };
 }
-/** One entry per project, published projects first. */
+/** One entry per project, published projects first, with the exact files it names. */
 function projectUses(rows: UseRow[]) {
   const projects = new Map<string, ExternalUseDto>();
-  for (const row of rows) projects.set(row.consumer + "\n" + row.projectId, useDto(row));
+  for (const row of rows) {
+    const key = row.consumer + "\n" + row.projectId;
+    const project = projects.get(key) ?? useDto(row);
+    if (row.fileId && !project.fileIds?.includes(row.fileId)) project.fileIds = [...project.fileIds ?? [], row.fileId];
+    projects.set(key, project);
+  }
   return [...projects.values()].sort((a, b) =>
     Number(b.state === "published") - Number(a.state === "published") ||
     a.consumerTitle.localeCompare(b.consumerTitle, "ru") || a.projectTitle.localeCompare(b.projectTitle, "ru"));

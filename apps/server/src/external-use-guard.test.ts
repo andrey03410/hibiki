@@ -44,7 +44,7 @@ describe("warning before changes of used records", () => {
     await use([{ itemId: f.song.id }], "p0", "draft");
     const items = refusal(await site("DELETE", `/items/${f.song.id}`));
     expect(items).toEqual([{ itemId: f.song.id, title: "aLIEz", uses: [
-      { consumer: "douga", consumerTitle: "Douga", projectId: "p1", projectTitle: "Пикер цундере", url: "https://douga.example/p/p1", state: "published" },
+      { consumer: "douga", consumerTitle: "Douga", projectId: "p1", projectTitle: "Пикер цундере", url: "https://douga.example/p/p1", state: "published", fileIds: [f.song.sources[0]!.fileId] },
       { consumer: "douga", consumerTitle: "Douga", projectId: "p0", projectTitle: "Пикер цундере", url: "https://douga.example/p/p0", state: "draft" },
     ] }]);
     expect(await f.db.item.count({ where: { id: f.song.id } })).toBe(1);

@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { ExternalUseDto } from "@hibiki/contracts";
 import { ApiError, api } from "./api";
-import { acknowledgedPath, externalUseBadge, externalUseItems, itemExternalUses, sortedUses, useStateLabel } from "./external-use";
+import { acknowledgedPath, externalUseBadge, externalUseItems, itemExternalUses, sortedUses, sourceExternalUses, useStateLabel } from "./external-use";
 
 afterEach(() => vi.unstubAllGlobals());
 const use = (over: Partial<ExternalUseDto> = {}): ExternalUseDto => ({
@@ -45,4 +45,14 @@ it("summarizes uses for the library row badge", () => {
   expect(externalUseBadge([use({ state: "published" })])?.title).toBe("Используется в Douga: 1 проект, опубликован 1");
   expect(itemExternalUses({ id: "i", title: "T", externalUses: [use()] })).toEqual([{ itemId: "i", title: "T", uses: [use()] }]);
   expect(itemExternalUses({ id: "i", title: "T" })).toEqual([]);
+});
+
+it("warns before deleting a file only with the projects that use exactly that file", () => {
+  const item = { id: "i", title: "T", externalUses: [
+    use({ projectId: "a", fileIds: ["f1"] }), use({ projectId: "b" }), use({ projectId: "c", fileIds: ["f2", "f1"] }),
+  ] };
+  expect(sourceExternalUses(item, { fileId: "f1", externalUse: true })[0]!.uses.map(entry => entry.projectId)).toEqual(["a", "c"]);
+  expect(sourceExternalUses(item, { fileId: "f3", externalUse: true })).toEqual([]);
+  expect(sourceExternalUses(item, { fileId: "f1" })).toEqual([]);
+  expect(sourceExternalUses(item, { externalUse: true })).toEqual([]);
 });
