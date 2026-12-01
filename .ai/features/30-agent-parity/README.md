@@ -2,7 +2,7 @@
 id: 30
 title: Агент умеет всё, что сайт, и работает пакетами
 track: product
-stage: plan
+stage: build
 branch: codex/30-agent-parity
 pr:
 started: 2026-12-01
@@ -25,12 +25,11 @@ merged:
 - [x] Бриф — [brief.md](brief.md)
 - [x] Продукт — [product.md](product.md)
 - [x] Техника — [tech.md](tech.md)
-- [ ] План — plan.md
+- [x] План — [plan.md](plan.md)
 - [ ] Реализация и QG — verify.md
 - [ ] Проверка владельцем
 - [ ] Влито
 
 ## Хвосты
 
-- На проде 5 файлов FLAC от 28.11 не связаны ни с одним источником
-  (MediaFile без Source). Проверить в технике (T13), почему их не освободила очистка файлов.
+- нет. Предполагаемые «файлы-сироты» оказались видеодорожками видеоряда (35 файлов = 35 `ItemVisual.visualTrackId`); проверка 01.12.2026.
