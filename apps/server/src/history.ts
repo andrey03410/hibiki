@@ -384,34 +384,19 @@ function confirmationCodec() {
   };
 }
 
-export function registerHistory(app: FastifyInstance, db: Db) {
-  app.register(async (history) => {
-    history.addHook("onSend", async (_request, reply, payload) => {
-      reply.header("cache-control", "private, no-store");
-      return payload;
-    });
-    registerHistoryRoutes(history, db);
-  }, { prefix: base });
-}
+/**
+ * Personal listening history for the site and for MCP (owner decision P02, 2026-12-01).
+ * One instance per process keeps the cleanup confirmation key shared by both.
+ */
+export class HistoryActions {
+  private tokens = confirmationCodec();
+  constructor(private db: Db) {}
 
-function registerHistoryRoutes(app: FastifyInstance, db: Db) {
-  const tokens = confirmationCodec();
-  async function owner(request: FastifyRequest) {
-    invariant(!request.headers.authorization && request.user, 403,
-      "browser_required", "История доступна только в браузере");
-    const session = await app.auth.userBySession(request.cookies.hibiki_session);
-    invariant(session?.id === request.user.id, 403, "browser_required", "Войдите в Hibiki в браузере");
-    return request.user.id;
+  async preference(ownerId: string) {
+    return preferenceView(await this.db.historyPreference.findUnique({ where: { ownerId } }));
   }
-
-  app.get("/preference", async (request) => {
-    const ownerId = await owner(request);
-    return preferenceView(await db.historyPreference.findUnique({ where: { ownerId } }));
-  });
-  app.put("/preference", async (request) => {
-    const ownerId = await owner(request);
-    const { enabled } = z.object({ enabled: z.boolean() }).strict().parse(request.body);
-    return db.$transaction(async (tx) => {
+  setPreference(ownerId: string, enabled: boolean) {
+    return this.db.$transaction(async (tx) => {
       const before = await tx.historyPreference.findUnique({ where: { ownerId } });
       if (!enabled) {
         await tx.$executeRaw`
@@ -438,6 +423,111 @@ function registerHistoryRoutes(app: FastifyInstance, db: Db) {
       });
       return preferenceView(after);
     });
+  }
+  async attempts(ownerId: string, input: unknown) {
+    const query = listQuery.parse(input);
+    const rows = await attemptBatch(this.db, attemptWhere(ownerId, query), query.limit + 1, readCursor(query.cursor));
+    const hasMore = rows.length > query.limit;
+    if (hasMore) rows.pop();
+    return {
+      attempts: rows.map(publicAttempt),
+      nextCursor: hasMore ? Buffer.from(JSON.stringify(position(rows[rows.length - 1]!))).toString("base64url") : null,
+    };
+  }
+  async item(ownerId: string, itemId: string) {
+    const item = await this.db.item.findFirst({ where: { id: itemId, ownerId }, select: { id: true } });
+    invariant(item, 404, "item_not_found", "Запись не найдена");
+    const row = await this.db.listeningSummary.findFirst({ where: { itemId, ownerId } });
+    const summary = { ...zero, lastStartedAt: null, lastCompletedAt: null };
+    if (row) Object.assign(summary, Object.fromEntries(metrics.map((field) => [field, row[field]])), {
+      lastStartedAt: row.lastStartedAt, lastCompletedAt: row.lastCompletedAt,
+    });
+    return { summary, journalUrl: "/settings?historyItem=" + encodeURIComponent(itemId) + "#history" };
+  }
+  summary(ownerId: string) {
+    return totals(this.db, ownerId);
+  }
+  async cleanupContext(ownerId: string) {
+    const rows = await this.db.$queryRaw<{ month: string; count: bigint; bytes: number }[]>`
+      SELECT substr(startedAt, 1, 7) AS month, count(*) AS count, SUM(CAST(bytes AS REAL)) AS bytes
+      FROM ListeningAttempt WHERE ownerId = ${ownerId} AND outcome <> 'active'
+      GROUP BY month ORDER BY month
+    `;
+    return { periods: rows.map(row => ({ ...row, count: Number(row.count) })) };
+  }
+  cleanupPreview(ownerId: string, input: unknown) {
+    const { from, to } = cleanupSelection.parse(input);
+    const range: Interval = [from?.getTime() ?? 0, Math.min(to.getTime(), Date.now() + 1)];
+    invariant(range[0] < range[1], 400, "invalid_period", "В выбранном периоде нет прошедших дней");
+    return this.db.$transaction(async (tx) => {
+      const { count, unfinishedCount, bytes, retention } = await cleanupSnapshot(tx, ownerId, range);
+      const attempts = count ? await attemptBatch(tx, selected(ownerId, range), 10) : [];
+      return {
+        count, unfinishedCount, bytes, attempts: attempts.map(publicAttempt),
+        from: from ?? null, to: new Date(range[1]),
+        token: count ? this.tokens.create({ ownerId, range, count, retention, expires: Date.now() + 15 * 60_000 }) : null,
+      };
+    }, { timeout: 60_000 });
+  }
+  cleanupConfirm(ownerId: string, token: string) {
+    const reviewed = this.tokens.parse(token);
+    invariant(reviewed && reviewed.ownerId === ownerId && reviewed.expires > Date.now(),
+      400, "preview_expired", "Откройте предпросмотр очистки заново");
+    return this.db.$transaction(async (tx) => {
+      const { range, count, retention } = reviewed;
+      const current = await cleanupSnapshot(tx, ownerId, range);
+      invariant(current.count === count && current.retention === retention, 409,
+        "selection_changed", "История изменилась. Откройте предпросмотр очистки заново");
+      const before = await tx.historyPreference.findUnique({ where: { ownerId } });
+      const data = readPreference(before);
+      const prunedJson = JSON.stringify({ ...data, ranges: mergeRanges(data.ranges, range) });
+      const { count: deleted } = await tx.listeningAttempt.deleteMany({ where: selected(ownerId, range) });
+      await tx.historyPreference.upsert({
+        where: { ownerId }, create: { ownerId, prunedJson }, update: { prunedJson },
+      });
+      return { deleted };
+    }, { timeout: 60_000 });
+  }
+  reset(ownerId: string) {
+    return this.db.$transaction(async (tx) => {
+      const resetAt = new Date();
+      await tx.listeningAttempt.deleteMany({ where: { ownerId } });
+      await tx.listeningSummary.deleteMany({ where: { ownerId } });
+      // Other tabs must discard the personal order even when their entire
+      // selection fits on one page and they never request a cursor.
+      await tx.user.update({ where: { id: ownerId }, data: { libraryRevision: { increment: 1 } } });
+      await tx.historyPreference.upsert({
+        where: { ownerId }, create: { ownerId, resetAt }, update: { resetAt, prunedJson: "[]" },
+      });
+      return { ok: true };
+    }, { timeout: 60_000 });
+  }
+}
+
+export function registerHistory(app: FastifyInstance, db: Db, actions = new HistoryActions(db)) {
+  app.register(async (history) => {
+    history.addHook("onSend", async (_request, reply, payload) => {
+      reply.header("cache-control", "private, no-store");
+      return payload;
+    });
+    registerHistoryRoutes(history, db, actions);
+  }, { prefix: base });
+}
+
+function registerHistoryRoutes(app: FastifyInstance, db: Db, actions: HistoryActions) {
+  async function owner(request: FastifyRequest) {
+    invariant(!request.headers.authorization && request.user, 403,
+      "browser_required", "История доступна только в браузере");
+    const session = await app.auth.userBySession(request.cookies.hibiki_session);
+    invariant(session?.id === request.user.id, 403, "browser_required", "Войдите в Hibiki в браузере");
+    return request.user.id;
+  }
+
+  app.get("/preference", async (request) => actions.preference(await owner(request)));
+  app.put("/preference", async (request) => {
+    const ownerId = await owner(request);
+    const { enabled } = z.object({ enabled: z.boolean() }).strict().parse(request.body);
+    return actions.setPreference(ownerId, enabled);
   });
   app.post("/attempts", async (request) => {
     const ownerId = await owner(request);
@@ -445,30 +535,12 @@ function registerHistoryRoutes(app: FastifyInstance, db: Db) {
     invariant(ownerId === input.ownerId, 403, "account_changed", "Аккаунт изменился");
     return recordAttempt(db, ownerId, input);
   });
-  app.get("/attempts", async (request) => {
-    const ownerId = await owner(request);
-    const query = listQuery.parse(request.query);
-    const rows = await attemptBatch(db, attemptWhere(ownerId, query), query.limit + 1, readCursor(query.cursor));
-    const hasMore = rows.length > query.limit;
-    if (hasMore) rows.pop();
-    return {
-      attempts: rows.map(publicAttempt),
-      nextCursor: hasMore ? Buffer.from(JSON.stringify(position(rows[rows.length - 1]!))).toString("base64url") : null,
-    };
-  });
+  app.get("/attempts", async (request) => actions.attempts(await owner(request), request.query));
   app.get("/items/:id", async (request) => {
     const ownerId = await owner(request);
-    const { id: itemId } = z.object({ id: key }).parse(request.params);
-    const item = await db.item.findFirst({ where: { id: itemId, ownerId }, select: { id: true } });
-    invariant(item, 404, "item_not_found", "Запись не найдена");
-    const row = await db.listeningSummary.findFirst({ where: { itemId, ownerId } });
-    const summary = { ...zero, lastStartedAt: null, lastCompletedAt: null };
-    if (row) Object.assign(summary, Object.fromEntries(metrics.map((field) => [field, row[field]])), {
-      lastStartedAt: row.lastStartedAt, lastCompletedAt: row.lastCompletedAt,
-    });
-    return { summary, journalUrl: "/settings?historyItem=" + encodeURIComponent(itemId) + "#history" };
+    return actions.item(ownerId, z.object({ id: key }).parse(request.params).id);
   });
-  app.get("/summary", async (request) => totals(db, await owner(request)));
+  app.get("/summary", async (request) => actions.summary(await owner(request)));
   app.get("/attempts.csv", async (request, reply) => {
     const ownerId = await owner(request);
     const where = attemptWhere(ownerId, filterSchema.parse(request.query));
@@ -485,65 +557,16 @@ function registerHistoryRoutes(app: FastifyInstance, db: Db) {
       .header("content-disposition", 'attachment; filename="hibiki-listening-summary.csv"')
       .send(Readable.from(summaryCsv(db, ownerId)));
   });
-  app.get("/cleanup/context", async (request) => {
-    const ownerId = await owner(request);
-    const rows = await db.$queryRaw<{ month: string; count: bigint; bytes: number }[]>`
-      SELECT substr(startedAt, 1, 7) AS month, count(*) AS count, SUM(CAST(bytes AS REAL)) AS bytes
-      FROM ListeningAttempt WHERE ownerId = ${ownerId} AND outcome <> 'active'
-      GROUP BY month ORDER BY month
-    `;
-    return { periods: rows.map(row => ({ ...row, count: Number(row.count) })) };
-  });
-  app.post("/cleanup/preview", async (request) => {
-    const ownerId = await owner(request);
-    const { from, to } = cleanupSelection.parse(request.body);
-    const range: Interval = [from?.getTime() ?? 0, Math.min(to.getTime(), Date.now() + 1)];
-    invariant(range[0] < range[1], 400, "invalid_period", "В выбранном периоде нет прошедших дней");
-    return db.$transaction(async (tx) => {
-      const { count, unfinishedCount, bytes, retention } = await cleanupSnapshot(tx, ownerId, range);
-      const attempts = count ? await attemptBatch(tx, selected(ownerId, range), 10) : [];
-      return {
-        count, unfinishedCount, bytes, attempts: attempts.map(publicAttempt),
-        from: from ?? null, to: new Date(range[1]),
-        token: count ? tokens.create({ ownerId, range, count, retention, expires: Date.now() + 15 * 60_000 }) : null,
-      };
-    }, { timeout: 60_000 });
-  });
+  app.get("/cleanup/context", async (request) => actions.cleanupContext(await owner(request)));
+  app.post("/cleanup/preview", async (request) => actions.cleanupPreview(await owner(request), request.body));
   app.post("/cleanup/confirm", async (request) => {
     const ownerId = await owner(request);
     const { token } = z.object({ token: z.string().max(1000) }).strict().parse(request.body);
-    const reviewed = tokens.parse(token);
-    invariant(reviewed && reviewed.ownerId === ownerId && reviewed.expires > Date.now(),
-      400, "preview_expired", "Откройте предпросмотр очистки заново");
-    return db.$transaction(async (tx) => {
-      const { range, count, retention } = reviewed;
-      const current = await cleanupSnapshot(tx, ownerId, range);
-      invariant(current.count === count && current.retention === retention, 409,
-        "selection_changed", "История изменилась. Откройте предпросмотр очистки заново");
-      const before = await tx.historyPreference.findUnique({ where: { ownerId } });
-      const data = readPreference(before);
-      const prunedJson = JSON.stringify({ ...data, ranges: mergeRanges(data.ranges, range) });
-      const { count: deleted } = await tx.listeningAttempt.deleteMany({ where: selected(ownerId, range) });
-      await tx.historyPreference.upsert({
-        where: { ownerId }, create: { ownerId, prunedJson }, update: { prunedJson },
-      });
-      return { deleted };
-    }, { timeout: 60_000 });
+    return actions.cleanupConfirm(ownerId, token);
   });
   app.post("/reset", async (request) => {
     const ownerId = await owner(request);
     z.object({ confirm: z.literal(true) }).strict().parse(request.body);
-    return db.$transaction(async (tx) => {
-      const resetAt = new Date();
-      await tx.listeningAttempt.deleteMany({ where: { ownerId } });
-      await tx.listeningSummary.deleteMany({ where: { ownerId } });
-      // Other tabs must discard the personal order even when their entire
-      // selection fits on one page and they never request a cursor.
-      await tx.user.update({ where: { id: ownerId }, data: { libraryRevision: { increment: 1 } } });
-      await tx.historyPreference.upsert({
-        where: { ownerId }, create: { ownerId, resetAt }, update: { resetAt, prunedJson: "[]" },
-      });
-      return { ok: true };
-    }, { timeout: 60_000 });
+    return actions.reset(ownerId);
   });
 }

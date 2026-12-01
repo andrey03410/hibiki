@@ -28,6 +28,10 @@ import { applyLocalSources, replaceSource } from "./source-selection";
 import { cancelJobBatch, createJobBatch, isBatchId, readJobBatch, retryJobBatch, waitForJobs } from "./job-batches";
 import { deleteSources, MAX_SOURCE_DELETIONS } from "./source-removal";
 import { itemSummaries, McpMediaPages } from "./library-pages";
+import { editPlaylistItems, playlistEditSchema, type PlaylistEdit } from "./playlist-edits";
+import { applyClassification, latestClassification, packSchema, previewClassification, undoClassification } from "./classification";
+import { localEdit, modeSchema } from "./youtube-sync";
+import { listNotes, noteInput, noteTarget, setNote } from "./notes";
 import { checkUploadFiles, checkUploadTargets, uploadFileSchema, type UploadFileRequest } from "./upload-targets";
 import { hydrateLibraryItems, requireHistoryAccess } from "./library";
 
@@ -36,6 +40,8 @@ const id = z.string().min(1).max(256);
 const MAX_PENDING_UPLOADS = 5000;
 const doc = z.record(z.string(), z.unknown());
 const sharedReaders = new Set(["playlist_preview", "playlist_explain"]);
+/** Owner decision P02 (2026-12-01): the agent sees notes, listening history and history rules. */
+const privateAccess = true;
 const expiry = z.iso.datetime({ offset: true }).nullable();
 const shareUrl = z.url({ protocol: /^https?$/ }).max(2048);
 function tokenFromShareUrl(url: string) {
@@ -561,7 +567,7 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
         });
       }
       await s.sharing.prefetchForViewer(ownerId);
-      const {playlist, resolved} = await s.library.playlistDetail(ownerId, playlistId, false);
+      const {playlist, resolved} = await s.library.playlistDetail(ownerId, playlistId, privateAccess);
       return {playlist, resolved};
     },
     true,
@@ -577,7 +583,7 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
           valid: false,
           issues: parsed.error.issues.map((i) => i.message),
         };
-      requireHistoryAccess(parsed.data, false);
+      requireHistoryAccess(parsed.data, privateAccess);
       const definition = parsed.data;
       const references = collectReferences(definition.rule);
       const nested = references.playlistIds.length > 0;
@@ -606,7 +612,7 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
         ownerId,
         playlistDefinitionSchema.parse(args.definition),
         args.playlistId,
-        false,
+        privateAccess,
       ),
     true,
   );
@@ -615,7 +621,7 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
     "Почему item входит или не входит в свой плейлист",
     { playlistId: id, itemId: id.optional() },
     async (args) => {
-      const result = await s.library.resolve(ownerId, args.playlistId, false);
+      const result = await s.library.resolve(ownerId, args.playlistId, privateAccess);
       if (!args.itemId) return result;
       await s.library.getItem(ownerId, args.itemId);
       return {
@@ -643,7 +649,7 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
           definition: playlistDefinitionSchema.parse(args.definition),
         },
         args.playlistId,
-        false,
+        privateAccess,
       ),
   );
   tool(
@@ -678,6 +684,170 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
   tool("share_copy", "По просьбе пользователя создать локальную копию общей записи. Возвращает задание", {
     itemId: id, mode: z.enum(["audio", "video"]).optional(),
   }, args => s.jobs.create(ownerId, "shared-copy", args));
+  tool(
+    "media_proposals_list",
+    "Предложенные замены источников (свои и агента), ожидающие решения. itemId сужает до одной записи",
+    { itemId: id.optional() },
+    async ({ itemId }) => ({ proposals: await s.replacements.list(ownerId, itemId) }),
+    true,
+  );
+  tool(
+    "media_proposal_apply",
+    "Применить предложенную замену, как кнопка «Подтвердить» в карточке. Ссылку YouTube сервер сначала проверяет. Для записи с видеорядом укажите clearVisualRevision",
+    { itemId: id, proposalId: id, clearVisualRevision: z.number().int().nonnegative().optional() },
+    async ({ itemId, proposalId, clearVisualRevision }) => {
+      const pending = (await s.replacements.list(ownerId, itemId)).find(row => row.id === proposalId);
+      if (pending?.kind === "youtube" && !pending.preview) await s.replacements.checkYoutube(ownerId, itemId, proposalId);
+      return s.replacements.confirm(ownerId, itemId, proposalId, clearVisualRevision);
+    },
+  );
+  tool(
+    "media_proposal_decline",
+    "Отклонить предложенную замену источника",
+    { itemId: id, proposalId: id },
+    ({ itemId, proposalId }) => s.replacements.decline(ownerId, itemId, proposalId),
+  );
+  tool(
+    "playlist_edit_items",
+    "Точечно изменить состав плейлиста: добавить (add, after), убрать из ручного состава (remove), исключить (exclude/unexclude), задать ручной порядок (order). Проверяет expectedRevision из playlist_get и сохраняет через те же проверки, что сайт",
+    playlistEditSchema,
+    (edit: PlaylistEdit) => editPlaylistItems(s.library, ownerId, edit),
+  );
+  tool(
+    "classification_preview",
+    "Предпросмотр массовой миграции классификации (как «Перенос коллекции» в браузере): новые теги, архивные теги и разметка записей. Возвращает пакет для classification_apply",
+    { package: packSchema },
+    (args: { package: unknown }) => previewClassification(s.db, ownerId, args.package),
+  );
+  tool(
+    "classification_apply",
+    "Применить проверенный пакет классификации по ID из classification_preview",
+    { batchId: id },
+    ({ batchId }) => applyClassification(s.db, ownerId, batchId),
+  );
+  tool(
+    "classification_undo",
+    "Отменить применённый пакет классификации",
+    { batchId: id },
+    ({ batchId }) => undoClassification(s.db, ownerId, batchId),
+  );
+  tool(
+    "classification_latest",
+    "Последний пакет классификации и его отчёт",
+    {},
+    () => latestClassification(s.db, ownerId),
+    true,
+  );
+  tool(
+    "youtube_sync_create",
+    "Создать плейлист, связанный с плейлистом YouTube, по ссылке",
+    { url: z.string().trim().min(1).max(2000) },
+    ({ url }) => s.youtubeSync.create(ownerId, url),
+  );
+  tool(
+    "youtube_sync_get",
+    "Связь плейлиста с YouTube: режим, последняя проверка, локальные правки",
+    { playlistId: id },
+    async ({ playlistId }) => ({ link: await s.youtubeSync.get(ownerId, playlistId) }),
+    true,
+  );
+  tool(
+    "youtube_sync_check",
+    "Проверить изменения связанного плейлиста YouTube; возвращает предпросмотр с previewId",
+    { playlistId: id },
+    ({ playlistId }) => s.youtubeSync.check(ownerId, playlistId),
+  );
+  tool(
+    "youtube_sync_apply",
+    "Применить предпросмотр синхронизации YouTube",
+    { playlistId: id, previewId: z.string().regex(/^[a-f0-9]{64}$/) },
+    ({ playlistId, previewId }) => s.youtubeSync.apply(ownerId, playlistId, previewId),
+  );
+  tool(
+    "youtube_sync_edit",
+    "Локальная правка связанного плейлиста: add/remove записи, hide/show ролика, tag для новых позиций",
+    { playlistId: id, edit: localEdit },
+    ({ playlistId, edit }) => s.youtubeSync.updateLocal(ownerId, playlistId, edit),
+  );
+  tool(
+    "youtube_sync_preference",
+    "Прочитать или задать режим синхронизации YouTube по умолчанию: auto, review или manual",
+    { mode: modeSchema.optional() },
+    async ({ mode }) => ({ mode: mode ? await s.youtubeSync.setPreference(ownerId, mode) : await s.youtubeSync.preference(ownerId) }),
+  );
+  tool(
+    "youtube_notices",
+    "Уведомления синхронизации YouTube; read=noticeId отмечает уведомление прочитанным",
+    { read: id.optional() },
+    async ({ read }) => {
+      if (read) await s.youtubeSync.markRead(ownerId, read);
+      return { notices: await s.youtubeSync.notices(ownerId) };
+    },
+  );
+  tool(
+    "shared_playlist_remove",
+    "Убрать сохранённую чужую подборку из своего списка (sharedPlaylists в playlists_list)",
+    { id },
+    async (args) => {
+      await s.sharing.removeSaved(ownerId, args.id);
+      return { ok: true };
+    },
+  );
+  tool(
+    "notes_list",
+    "Личные заметки владельца к записям, источникам, плейлистам и тегам: {item, source, playlist, tag} → {id: текст}",
+    {},
+    () => listNotes(s.db, ownerId),
+    true,
+  );
+  tool(
+    "note_set",
+    "Записать или очистить (text=null) личную заметку к записи, источнику, плейлисту или тегу",
+    { type: noteTarget.shape.type, targetId: id, text: noteInput.shape.text },
+    ({ type, targetId, text }) => setNote(s.db, ownerId, { type, id: targetId }, text),
+  );
+  tool(
+    "history_summary",
+    "Сводка личной истории прослушивания; itemId — сводка по одной записи",
+    { itemId: id.optional() },
+    ({ itemId }) => itemId ? s.history.item(ownerId, itemId) : s.history.summary(ownerId),
+    true,
+  );
+  tool(
+    "history_attempts",
+    "Журнал попыток прослушивания с фильтрами from/to (ISO), itemId, playlistId, outcome и курсором",
+    {
+      from: z.string().optional(), to: z.string().optional(), itemId: id.optional(), playlistId: id.optional(),
+      outcome: z.string().optional(), cursor: z.string().max(400).optional(), limit: z.number().int().min(1).max(100).optional(),
+    },
+    (query) => s.history.attempts(ownerId, query),
+    true,
+  );
+  tool(
+    "history_preference",
+    "Прочитать или изменить запись истории прослушивания (enabled)",
+    { enabled: z.boolean().optional() },
+    ({ enabled }) => enabled === undefined ? s.history.preference(ownerId) : s.history.setPreference(ownerId, enabled),
+  );
+  tool(
+    "history_cleanup_preview",
+    "Предпросмотр очистки истории за период: число попыток, объём и token для history_cleanup_confirm. Без from — с начала; context=true возвращает объём по месяцам",
+    { from: z.string().optional(), to: z.string().optional(), context: z.boolean().optional() },
+    ({ from, to, context }) => context ? s.history.cleanupContext(ownerId) : s.history.cleanupPreview(ownerId, { from, to }),
+    true,
+  );
+  tool(
+    "history_cleanup_confirm",
+    "Удалить попытки выбранного периода по token из history_cleanup_preview. Отмены нет",
+    { token: z.string().max(1000), confirm: z.literal(true) },
+    ({ token }) => s.history.cleanupConfirm(ownerId, token),
+  );
+  tool(
+    "history_reset",
+    "Полностью удалить историю прослушивания и личные счётчики. Отмены нет",
+    { confirm: z.literal(true).describe("Подтверждение безвозвратного сброса истории") },
+    () => s.history.reset(ownerId),
+  );
   tool(
     "jobs_list",
     "Свои фоновые задания и прогресс",

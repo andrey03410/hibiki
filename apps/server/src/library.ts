@@ -1376,6 +1376,15 @@ export class LibraryService {
     return { ids, cover, resolved, usesHistory, serverNow: Date.now(), validUntil: Number.isFinite(validUntil) ? validUntil : null,
       excludedCount: result.excluded.length };
   }
+  /** IDs among the given ones that belong to the owner. */
+  async ownedItemIds(ownerId: string, ids: string[]) {
+    const owned = new Set<string>();
+    for (let start = 0; start < ids.length; start += 500)
+      for (const row of await this.db.item.findMany({
+        where: { ownerId, id: { in: ids.slice(start, start + 500) } }, select: { id: true },
+      })) owned.add(row.id);
+    return owned;
+  }
   async getPlaylist(ownerId: string, id: string, tx: Prisma.TransactionClient = this.db) {
     const row = await tx.playlist.findFirst({ where: { id, ownerId }, select: {
       id: true, title: true, description: true, definitionJson: true, revision: true,

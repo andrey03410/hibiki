@@ -17,10 +17,10 @@ import {
 
 const checkInterval = 6 * 60 * 60_000;
 const previewLifetime = 15 * 60_000;
-const modeSchema = z.enum(["auto", "review", "manual"]);
+export const modeSchema = z.enum(["auto", "review", "manual"]);
 const videoId = z.string().regex(/^[a-zA-Z0-9_-]{11}$/);
 const id = z.string().min(1).max(200);
-const localEdit = z.discriminatedUnion("type", [
+export const localEdit = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("add"), itemId: id }),
   z.strictObject({ type: z.literal("remove"), itemId: id }),
   z.strictObject({ type: z.literal("hide"), externalId: videoId }),
@@ -876,8 +876,8 @@ export function registerYoutubeSync(
   db: Db,
   _library: LibraryService,
   discover?: Discover,
+  service = new YoutubeSyncService(db, { discover }),
 ) {
-  const service = new YoutubeSyncService(db, { discover });
   const playlistId = (request: FastifyRequest) =>
     z.object({ id }).parse(request.params).id;
   const path = "/api/playlists/:id/youtube-sync";

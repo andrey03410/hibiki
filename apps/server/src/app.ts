@@ -32,10 +32,10 @@ import { artworkQuery, ArtworkService } from "./artwork";
 import { browserOwner, registerNotes } from "./notes";
 import { registerClassification } from "./classification";
 import { registerLibraryPages, searchLibraryIds } from "./library-pages";
-import { registerReplacement } from "./replacement";
+import { registerReplacement, ReplacementActions } from "./replacement";
 import { deleteSources } from "./source-removal";
-import { registerHistory } from "./history";
-import { registerYoutubeSync } from "./youtube-sync";
+import { HistoryActions, registerHistory } from "./history";
+import { registerYoutubeSync, YoutubeSyncService } from "./youtube-sync";
 import { ShareService } from "./sharing";
 import { registerVisuals } from "./visual-routes";
 import { registerSharing } from "./sharing-routes";
@@ -72,6 +72,9 @@ export interface Services {
   storageRoot: string;
   uploadGrants: Map<string, UploadGrant>;
   uploadBatches: UploadBatches;
+  replacements: ReplacementActions;
+  history: HistoryActions;
+  youtubeSync: YoutubeSyncService;
 }
 const playlistInput = z
   .object({
@@ -101,6 +104,9 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
     storageRoot,
     uploadGrants: new Map(),
     uploadBatches: new UploadBatches(),
+    replacements: new ReplacementActions(db, library, storageRoot),
+    history: new HistoryActions(db),
+    youtubeSync: new YoutubeSyncService(db),
   };
   const app = Object.assign(
     Fastify({ logger: false, bodyLimit: 2 * 1024 * 1024, requestTimeout: 0 }),
@@ -662,9 +668,9 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
   registerNotes(app, db);
   registerLibraryPages(app, db, library);
   registerClassification(app, db);
-  registerReplacement(app, db, library, storageRoot);
-  registerHistory(app, db);
-  registerYoutubeSync(app, db, library);
+  registerReplacement(app, db, s.replacements, storageRoot);
+  registerHistory(app, db, s.history);
+  registerYoutubeSync(app, db, library, undefined, s.youtubeSync);
   registerSharing(app, sharing, storageRoot);
   registerVisuals(app, storageRoot);
   registerMcp(app, s);
