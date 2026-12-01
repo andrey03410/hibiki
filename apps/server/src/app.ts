@@ -39,6 +39,7 @@ import { registerYoutubeSync, YoutubeSyncService } from "./youtube-sync";
 import { ShareService } from "./sharing";
 import { registerVisuals } from "./visual-routes";
 import { registerSharing } from "./sharing-routes";
+import { AgentCallJournal } from "./agent-calls";
 import { attachUploadToItem, UploadBatches, type UploadTarget } from "./upload-targets";
 
 declare module "fastify" {
@@ -50,6 +51,7 @@ declare module "fastify" {
     library: LibraryService;
     jobs: JobsService;
     sharing: ShareService;
+    routeTable: Array<{ method: string; url: string }>;
   }
 }
 export interface UploadGrant {
@@ -75,6 +77,7 @@ export interface Services {
   replacements: ReplacementActions;
   history: HistoryActions;
   youtubeSync: YoutubeSyncService;
+  agentCalls: AgentCallJournal;
 }
 const playlistInput = z
   .object({
@@ -107,6 +110,7 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
     replacements: new ReplacementActions(db, library, storageRoot),
     history: new HistoryActions(db),
     youtubeSync: new YoutubeSyncService(db),
+    agentCalls: new AgentCallJournal(db),
   };
   const app = Object.assign(
     Fastify({ logger: false, bodyLimit: 2 * 1024 * 1024, requestTimeout: 0 }),
@@ -114,6 +118,14 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
   );
   app.decorateRequest("user", null);
   app.decorateRequest("access", null);
+  // The parity test compares every site route with the MCP tool registry (parity.ts).
+  const routeTable: Array<{ method: string; url: string }> = [];
+  app.decorate("routeTable", routeTable);
+  app.addHook("onRoute", route => {
+    for (const method of [route.method].flat()) routeTable.push({ method, url: route.url });
+  });
+  app.addHook("onReady", async () => s.agentCalls.start());
+  app.addHook("onClose", async () => s.agentCalls.stop());
   await app.register(cookie);
   await app.register(multipart, uploadPolicy(false));
   app.setErrorHandler((error, _request, reply) => {
