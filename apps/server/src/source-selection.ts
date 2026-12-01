@@ -4,6 +4,7 @@ import type { Prisma } from "@prisma/client";
 import type { Db } from "./db";
 import { HttpError, invariant } from "./errors";
 import { recoverWriters } from "./storage-writer";
+import { guardExternalUse } from "./external-uses";
 import { detachForReplacement } from "./visuals";
 import { storagePath } from "./media";
 import { ownerAccess, requireHeavy } from "./kaname";
@@ -72,7 +73,7 @@ export async function replaceSource(
   root: string,
   ownerId: string,
   itemId: string,
-  target: { url?: string; sourceId?: string; clearVisualRevision?: number },
+  target: { url?: string; sourceId?: string; clearVisualRevision?: number; acknowledgeExternalUse?: boolean },
   batchId?: string,
 ) {
   invariant(
@@ -90,6 +91,7 @@ export async function replaceSource(
         select: { preferredSourceId: true, kind: true, duration: true, visualRevision:true,visual:{select:{itemId:true}} },
       });
       invariant(item, 404, "item_not_found", "Медиа не найдено");
+      await guardExternalUse(tx, ownerId, { itemIds: [itemId] }, target.acknowledgeExternalUse);
       invariant(!item.visual || target.clearVisualRevision !== undefined,409,"visual_attached",
         "У записи есть видеоряд. Для снятия и замены укажите clearVisualRevision с текущей ревизией.");
       invariant(target.clearVisualRevision === undefined || target.clearVisualRevision === item.visualRevision,
@@ -203,8 +205,10 @@ export async function applyLocalSources(
   root: string,
   ownerId: string,
   changes: Array<{ itemId: string; sourceId: string; clearVisualRevision?: number }>,
+  acknowledgeExternalUse = false,
 ) {
   const results = await db.$transaction(async (tx) => {
+    await guardExternalUse(tx, ownerId, { itemIds: changes.map(change => change.itemId) }, acknowledgeExternalUse);
     const applied = [];
     for (const change of changes) {
       const item = await tx.item.findFirst({

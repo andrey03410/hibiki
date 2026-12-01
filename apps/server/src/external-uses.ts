@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import type { ConsumerProjectUses, ConsumerRefState, ExternalUseDetails, ExternalUseDto, ItemDto } from "@hibiki/contracts";
+import { z } from "zod";
 import type { Db } from "./db";
 import { HttpError } from "./errors";
 import { consumerTitle } from "./consumers";
@@ -44,6 +45,15 @@ async function useRows(tx: Tx, ownerId: string, impact: ExternalImpact) {
   }
   return [...rows.values()];
 }
+
+/** `?acknowledgeExternalUse=1` of a DELETE request without a body. */
+export function acknowledgedQuery(query: unknown) {
+  const value = (query as Record<string, unknown> | undefined)?.acknowledgeExternalUse;
+  return value === "1" || value === "true";
+}
+/** The same flag in a JSON body or a query string; the site and MCP send it after the owner's answer. */
+export const acknowledgeFlag = z.union([z.boolean(), z.enum(["1", "true", "0", "false"]).transform(value => value === "1" || value === "true")])
+  .optional().describe("true — владелец видел список externalUses и подтвердил действие");
 
 /** Marks of connected services grouped by record, for warnings on the site and in MCP. */
 export async function externalUsesFor(tx: Tx, ownerId: string, impact: ExternalImpact): Promise<ExternalUseDetails["items"]> {
@@ -89,7 +99,7 @@ export async function externallyUsedTrack(tx: Tx, ownerId: string, visualTrackId
  * Removes visual tracks that only a service mark kept (decision T07): no record shows
  * them and no mark refers to them any more. Their files leave disk when nothing else uses them.
  */
-async function releaseKeptTracks(tx: Tx, ownerId: string, trackIds: string[]) {
+export async function releaseKeptTracks(tx: Tx, ownerId: string, trackIds: string[]) {
   const files: string[] = [];
   for (const part of chunks([...new Set(trackIds)])) {
     const tracks = await tx.visualTrack.findMany({

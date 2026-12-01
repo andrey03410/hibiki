@@ -71,7 +71,7 @@ describe("service library reads", () => {
     expect(playlists).toEqual([{ id: f.playlist.id, title: "Mix", trackCount: 3, manual: expect.any(Boolean) }]);
     const page = (await f.call("GET", `playlists/${f.playlist.id}/items?offset=1&limit=1`)).json();
     expect(page).toMatchObject({ playlist: { id: f.playlist.id, title: "Mix" }, total: 3, nextOffset: 2 });
-    expect(titles(page)).toEqual(["Plain"]);
+    expect(titles(page)).toEqual(["Clip"]);
     expect((await f.call("GET", `playlists/${f.playlist.id}/items?offset=2`)).json().nextOffset).toBeNull();
     const foreign = await f.library.listPlaylists(f.otherUserId);
     const hidden = await f.call("GET", `playlists/${foreign[0]!.id}/items`);

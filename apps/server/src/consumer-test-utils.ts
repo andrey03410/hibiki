@@ -44,7 +44,7 @@ export async function consumerFixture() {
   const clip = (await library.importLocal(userId, clipPath, { title: "Clip" })).item;
   const foreign = (await library.importLocal(ctx.otherUserId, await file("bob.wav", 1), { title: "Bob" })).item;
   const playlist = await library.savePlaylist(userId, {
-    title: "Mix", definition: { version: 1, sort: "source", rule: { type: "items", ids: [song.id, plain.id, clip.id] } },
+    title: "Mix", definition: { version: 1, sort: "title", rule: { type: "filter", local: true } },
   });
   async function call(method: "GET" | "POST" | "PUT" | "DELETE", path: string, payload?: unknown,
     headers: Record<string, string | undefined> = {}) {

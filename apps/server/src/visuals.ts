@@ -25,9 +25,10 @@ import {
 } from "./kaname";
 import { discardReservation, lockStorage, recoverWriters } from "./storage-writer";
 import { retireUnusedFiles } from "./file-retirement";
+import { externallyUsedTrack, guardExternalUse } from "./external-uses";
 
 type Tx = Prisma.TransactionClient;
-type Input = { expectedRevision: number; operationId?: string };
+type Input = { expectedRevision: number; operationId?: string; acknowledgeExternalUse?: boolean };
 type SetInput = Input & {
   visualSourceId?: string;
   uploadPath?: string;
@@ -82,11 +83,17 @@ async function remember(tx: Tx, op: ReturnType<typeof operation>, result: Result
   return result;
 }
 
-export async function cleanupPreviousVisual(tx: Tx, ownerId: string, old: ItemVisual | null) {
+/**
+ * Frees the previous visual of a record once nothing shows it. A replacement keeps a track a
+ * connected service still refers to (decision T07); an explicit clear or deletion passes
+ * keepExternal=false and frees it after the owner's acknowledgement.
+ */
+export async function cleanupPreviousVisual(tx: Tx, ownerId: string, old: ItemVisual | null, keepExternal = true) {
   if (!old) return;
-  const track = await tx.visualTrack.findFirst({
+  let track = await tx.visualTrack.findFirst({
     where: { id: old.visualTrackId, ownerId, assignments: { none: {} } },
   });
+  if (track && keepExternal && await externallyUsedTrack(tx, ownerId, track.id)) track = null;
   if (track) await tx.visualTrack.delete({ where: { id: track.id } });
   await retireUnusedFiles(tx, ownerId, [track?.fileId, old.soundFileId]);
 }
@@ -120,9 +127,10 @@ export async function clearVisual(db: Db, _root: string, ownerId: string, itemId
     const old = await tx.itemVisual.findUnique({ where: { itemId } });
     const revision = input.expectedRevision + Number(!!old);
     if (old) {
+      await guardExternalUse(tx, ownerId, { itemIds: [itemId] }, input.acknowledgeExternalUse);
       await tx.itemVisual.delete({ where: { itemId } });
       await tx.item.update({ where: { id: itemId }, data: { visualRevision: revision } });
-      await cleanupPreviousVisual(tx, ownerId, old);
+      await cleanupPreviousVisual(tx, ownerId, old, false);
     }
     return remember(tx, op, { itemId, revision });
   });
@@ -282,6 +290,8 @@ export async function setVisual(
     await hooks.validateAccess?.(tx);
     const saved = await checkOperation(tx, ownerId, itemId, input.expectedRevision, op);
     if (saved) await hooks.onPublished?.(tx, saved);
+    // Ask before the expensive preparation; the publishing transaction checks again.
+    else await guardExternalUse(tx, ownerId, { itemIds: [itemId] }, input.acknowledgeExternalUse);
     return saved;
   });
   if (replay) return replay;
@@ -451,6 +461,7 @@ export async function setVisual(
             "Источник видеоряда изменился",
           );
         await recheckStorage(tx, ownerId, access);
+        await guardExternalUse(tx, ownerId, { itemIds: [itemId] }, input.acknowledgeExternalUse);
         let track = await tx.visualTrack.findUnique({ where: { ownerId_signature: { ownerId, signature } } });
         if (!track) {
           invariant(!known, 409, "visual_source_changed", "Подготовленный видеоряд удалён. Повторите назначение");

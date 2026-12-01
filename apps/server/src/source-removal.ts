@@ -4,6 +4,7 @@ import { HttpError, invariant } from "./errors";
 import { removeUnusedArtwork } from "./artwork";
 import { retireUnusedFiles } from "./file-retirement";
 import { lockStorage, recoverWriters } from "./storage-writer";
+import { guardExternalUse } from "./external-uses";
 
 export type SourceRef = { itemId: string; sourceId: string };
 export const MAX_SOURCE_DELETIONS = 500;
@@ -102,12 +103,19 @@ export async function afterSourceRemoval(db: Db, root: string, ownerId: string, 
  * All pairs succeed together or none does. A file leaves disk and quota once nothing
  * else refers to it.
  */
-export async function deleteSources(db: Db, root: string, ownerId: string, requested: SourceRef[]) {
+export async function deleteSources(db: Db, root: string, ownerId: string, requested: SourceRef[],
+  { acknowledgeExternalUse = false } = {}) {
   const refs = [...new Map(requested.map(ref => [ref.itemId + "\n" + ref.sourceId, ref])).values()];
   invariant(refs.length > 0 && refs.length <= MAX_SOURCE_DELETIONS, 400, "source_count",
     `Укажите от 1 до ${MAX_SOURCE_DELETIONS} источников`);
   const result = await db.$transaction(async (tx) => {
     await lockStorage(tx);
+    // Only marks on exactly these files matter: other files of the record stay for the service.
+    const files = await tx.source.findMany({
+      where: { ownerId, OR: refs.map(ref => ({ id: ref.sourceId, itemId: ref.itemId })), fileId: { not: null } },
+      select: { fileId: true },
+    });
+    await guardExternalUse(tx, ownerId, { fileIds: files.map(file => file.fileId!) }, acknowledgeExternalUse);
     return removeSourcesTx(tx, ownerId, refs);
   }, { timeout: 120_000 });
   await afterSourceRemoval(db, root, ownerId, result.hashes);
