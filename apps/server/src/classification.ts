@@ -17,7 +17,7 @@ import {
 const key = z.string().trim().min(1).max(256);
 const unique = (a: string[]) => new Set(a).size === a.length;
 const refs = z.array(key).max(200).refine(unique, "Повторяющееся значение");
-const packSchema = z
+export const packSchema = z
   .object({
     archiveTagIds: z.array(key).max(10000).refine(unique).default([]),
     tags: z
@@ -631,15 +631,16 @@ export function registerClassification(app: FastifyInstance, db: Db) {
       ),
     );
   }
-  app.get("/api/classification/latest", async (req, rep) => {
-    const owner = browserOwner(req, rep);
-    const [batch] = await db.$queryRaw<
-      { id: string; state: string; reportJson: string }[]
-    >`SELECT id,state,reportJson FROM ClassificationBatch WHERE ownerId=${owner} ORDER BY rowid DESC LIMIT 1`;
-    return {
-      batch: batch
-        ? { ...JSON.parse(batch.reportJson), id: batch.id, state: batch.state }
-        : null,
-    };
-  });
+  app.get("/api/classification/latest", async (req, rep) => latestClassification(db, browserOwner(req, rep)));
+}
+
+export async function latestClassification(db: Db, owner: string) {
+  const [batch] = await db.$queryRaw<
+    { id: string; state: string; reportJson: string }[]
+  >`SELECT id,state,reportJson FROM ClassificationBatch WHERE ownerId=${owner} ORDER BY rowid DESC LIMIT 1`;
+  return {
+    batch: batch
+      ? { ...JSON.parse(batch.reportJson), id: batch.id, state: batch.state }
+      : null,
+  };
 }

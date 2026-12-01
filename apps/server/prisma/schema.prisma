@@ -17,6 +17,7 @@ model User {
   kanameSubject String?
   suspended Boolean @default(false)
   activities KanameActivity[]
+  agentCalls AgentCallDay[]
   holds KanameStorage[]
   @@unique([kanameIssuer, kanameSubject])
   sessions Session[]
@@ -212,7 +213,9 @@ model Job {
   cancelRequested Boolean @default(false)
   browserOnly Boolean @default(false)
   archiveState String?
+  batchId String?
   @@index([archiveState])
+  @@index([ownerId, batchId])
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   owner User @relation(fields: [ownerId], references: [id], onDelete: Cascade)
@@ -344,6 +347,20 @@ model ClassificationBatch {
   owner User @relation(fields: [ownerId], references: [id], onDelete: Cascade)
   createdAt DateTime @default(now())
   @@index([ownerId, createdAt])
+}
+
+model AgentCallDay {
+  ownerId String
+  day String
+  tool String
+  calls Int @default(0)
+  errors Int @default(0)
+  totalMs Int @default(0)
+  maxMs Int @default(0)
+  items Int @default(0)
+  maxItems Int @default(0)
+  owner User @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  @@id([ownerId, day, tool])
 }
 
 model KanameActivity {

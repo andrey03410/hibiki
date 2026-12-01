@@ -21,6 +21,7 @@
 | [21. Быстрый старт, плавное видео и открытие плейлистов](21-media-playlist-performance/README.md) | `merged` | [PR №31](https://github.com/andrey03410/hibiki/pull/31), [замеры звука, движения видео и поиска](21-media-playlist-performance/verify.md) |
 | [23. Редизайн интерфейса «Тихий звук»](23-interface-redesign/README.md) | `merged` | [PR №36](https://github.com/andrey03410/hibiki/pull/36), автономно, [плавность, замеры сервера и ревью](23-interface-redesign/verify.md) |
 | [29. Мобильная версия сайта](29-mobile-adaptation/README.md) | `product` | Аудит телефона, продуктовые и технические решения на подтверждении |
+| [30. Паритет агента и пакетный MCP](30-agent-parity/README.md) | `merged` | [PR №48](https://github.com/andrey03410/hibiki/pull/48), автономно, 751 тест, живой MCP и ревью, [проверка](30-agent-parity/verify.md) |
 
 Процесс — [feature](../../.claude/skills/feature/SKILL.md).
 

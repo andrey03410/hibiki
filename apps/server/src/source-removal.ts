@@ -1,11 +1,101 @@
+import type { Prisma } from "@prisma/client";
 import type { Db } from "./db";
-import { invariant } from "./errors";
+import { HttpError, invariant } from "./errors";
 import { removeUnusedArtwork } from "./artwork";
 import { retireUnusedFiles } from "./file-retirement";
 import { lockStorage, recoverWriters } from "./storage-writer";
 
 export type SourceRef = { itemId: string; sourceId: string };
 export const MAX_SOURCE_DELETIONS = 500;
+/** Codes of the deletion rules that protect a file; skipProtected keeps such sources. */
+const protectedCodes = new Set(["last_source", "visual_sound", "source_original"]);
+
+/**
+ * Deletes own local sources inside the caller's transaction, which holds lockStorage.
+ * With skipProtected a source guarded by a deletion rule stays and is reported in kept;
+ * otherwise the first refusal aborts the caller's transaction.
+ */
+export async function removeSourcesTx(
+  tx: Prisma.TransactionClient,
+  ownerId: string,
+  refs: SourceRef[],
+  { skipProtected = false } = {},
+) {
+  const fileIds: string[] = [];
+  const items = new Map<string, string | null>();
+  const kept: Array<SourceRef & { reason: string }> = [];
+  let deleted = 0;
+  for (const { itemId, sourceId } of refs) {
+    try {
+      const removed = await removeOne(tx, ownerId, itemId, sourceId);
+      fileIds.push(removed.fileId);
+      items.set(itemId, removed.preferredSourceId);
+      deleted++;
+    } catch (error) {
+      if (!skipProtected || !(error instanceof HttpError) || !protectedCodes.has(error.code)) throw error;
+      kept.push({ itemId, sourceId, reason: error.code });
+    }
+  }
+  const retired = await retireUnusedFiles(tx, ownerId, fileIds);
+  return {
+    deleted,
+    freedBytes: retired.bytes,
+    removedFiles: retired.count,
+    hashes: retired.hashes,
+    items: [...items].map(([itemId, preferredSourceId]) => ({ itemId, preferredSourceId })),
+    kept,
+  };
+}
+
+async function removeOne(tx: Prisma.TransactionClient, ownerId: string, itemId: string, sourceId: string) {
+  const source = await tx.source.findFirst({
+    where: { id: sourceId, itemId, ownerId, item: { ownerId } },
+    include: { item: { select: { preferredSourceId: true } } },
+  });
+  invariant(source, 404, "source_not_found", `Источник ${sourceId} не найден в записи ${itemId}`);
+  invariant(source.provider === "local" && source.fileId, 422, "source_not_local",
+    "Удалить можно только локальный файл. Ссылки YouTube остаются у записи.");
+  const others = await tx.source.findMany({
+    where: { ownerId, itemId, id: { not: sourceId } },
+    include: { file: { select: { kind: true, duration: true, audioScore: true, originFileId: true } } },
+  });
+  const playable = others.filter((other) => other.status === "available");
+  invariant(playable.length > 0, 409, "last_source",
+    "Это последний доступный источник записи. Удалите запись целиком или сначала добавьте другой источник.");
+  const visual = await tx.itemVisual.findFirst({ where: { itemId, soundSourceId: sourceId }, select: { itemId: true } });
+  invariant(!visual, 409, "visual_sound", "Этот файл даёт звук видеоряду. Сначала снимите видеоряд записи.");
+  const elsewhere = await tx.source.count({ where: { ownerId, fileId: source.fileId, id: { not: sourceId } } });
+  if (!elsewhere) {
+    const copy = await tx.source.findFirst({
+      where: { ownerId, id: { not: sourceId }, file: { ownerId, originFileId: source.fileId } },
+      select: { id: true },
+    });
+    invariant(!copy, 409, "source_original",
+      "Это оригинал подготовленной копии. Без него запись потеряет исходное качество.");
+  }
+  let preferredSourceId = source.item.preferredSourceId;
+  if (preferredSourceId === sourceId) {
+    // Best remaining sound first: local by quality, then YouTube.
+    const next = [...playable].sort((a, b) =>
+      Number(b.provider === "local") - Number(a.provider === "local") ||
+      (b.file?.audioScore ?? -1) - (a.file?.audioScore ?? -1))[0]!;
+    preferredSourceId = next.id;
+    await tx.item.update({
+      where: { id: itemId },
+      data: next.file
+        ? { preferredSourceId, duration: next.file.duration, kind: next.file.kind }
+        : { preferredSourceId },
+    });
+  }
+  await tx.source.delete({ where: { id: sourceId } });
+  return { fileId: source.fileId, preferredSourceId };
+}
+
+/** Removes artwork of retired files after the transaction; worker maintenance retries failures. */
+export async function afterSourceRemoval(db: Db, root: string, ownerId: string, hashes: string[]) {
+  await recoverWriters(db, ownerId);
+  await Promise.all(hashes.map((hash) => removeUnusedArtwork(db, root, ownerId, hash).catch(() => {})));
+}
 
 /**
  * Deletes own local sources while keeping their items, tags, playlists and history.
@@ -18,64 +108,9 @@ export async function deleteSources(db: Db, root: string, ownerId: string, reque
     `Укажите от 1 до ${MAX_SOURCE_DELETIONS} источников`);
   const result = await db.$transaction(async (tx) => {
     await lockStorage(tx);
-    const fileIds: string[] = [];
-    const items = new Map<string, string | null>();
-    for (const { itemId, sourceId } of refs) {
-      const source = await tx.source.findFirst({
-        where: { id: sourceId, itemId, ownerId, item: { ownerId } },
-        include: { item: { select: { preferredSourceId: true } } },
-      });
-      invariant(source, 404, "source_not_found", `Источник ${sourceId} не найден в записи ${itemId}`);
-      invariant(source.provider === "local" && source.fileId, 422, "source_not_local",
-        "Удалить можно только локальный файл. Ссылки YouTube остаются у записи.");
-      const others = await tx.source.findMany({
-        where: { ownerId, itemId, id: { not: sourceId } },
-        include: { file: { select: { kind: true, duration: true, audioScore: true, originFileId: true } } },
-      });
-      const playable = others.filter((other) => other.status === "available");
-      invariant(playable.length > 0, 409, "last_source",
-        "Это последний доступный источник записи. Удалите запись целиком или сначала добавьте другой источник.");
-      const visual = await tx.itemVisual.findFirst({ where: { itemId, soundSourceId: sourceId }, select: { itemId: true } });
-      invariant(!visual, 409, "visual_sound", "Этот файл даёт звук видеоряду. Сначала снимите видеоряд записи.");
-      const elsewhere = await tx.source.count({ where: { ownerId, fileId: source.fileId, id: { not: sourceId } } });
-      if (!elsewhere) {
-        const copy = await tx.source.findFirst({
-          where: { ownerId, id: { not: sourceId }, file: { ownerId, originFileId: source.fileId } },
-          select: { id: true },
-        });
-        invariant(!copy, 409, "source_original",
-          "Это оригинал подготовленной копии. Без него запись потеряет исходное качество.");
-      }
-      let preferredSourceId = source.item.preferredSourceId;
-      if (preferredSourceId === sourceId) {
-        // Best remaining sound first: local by quality, then YouTube.
-        const next = [...playable].sort((a, b) =>
-          Number(b.provider === "local") - Number(a.provider === "local") ||
-          (b.file?.audioScore ?? -1) - (a.file?.audioScore ?? -1))[0]!;
-        preferredSourceId = next.id;
-        await tx.item.update({
-          where: { id: itemId },
-          data: next.file
-            ? { preferredSourceId, duration: next.file.duration, kind: next.file.kind }
-            : { preferredSourceId },
-        });
-      }
-      await tx.source.delete({ where: { id: sourceId } });
-      fileIds.push(source.fileId);
-      items.set(itemId, preferredSourceId);
-    }
-    const retired = await retireUnusedFiles(tx, ownerId, fileIds);
-    return {
-      deleted: refs.length,
-      freedBytes: retired.bytes,
-      removedFiles: retired.count,
-      hashes: retired.hashes,
-      items: [...items].map(([itemId, preferredSourceId]) => ({ itemId, preferredSourceId })),
-    };
+    return removeSourcesTx(tx, ownerId, refs);
   }, { timeout: 120_000 });
-  await recoverWriters(db, ownerId);
-  // Worker maintenance retries after a transient filesystem failure.
-  await Promise.all(result.hashes.map((hash) => removeUnusedArtwork(db, root, ownerId, hash).catch(() => {})));
-  const { hashes: _, ...summary } = result;
+  await afterSourceRemoval(db, root, ownerId, result.hashes);
+  const { hashes: _, kept: __, ...summary } = result;
   return summary;
 }

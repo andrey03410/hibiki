@@ -1,4 +1,5 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { lstat, readdir, stat } from "node:fs/promises";
@@ -27,7 +28,33 @@ export function reportAuthorized(header?: string) {
   const supplied = Buffer.from(header ?? "");
   return expected.length === supplied.length && timingSafeEqual(expected, supplied);
 }
+/**
+ * MCP calls reuse a positive Kaname answer for a short time (owner decision P09:
+ * revoking an assignment reaches the agent within a minute). The site and the worker
+ * never run inside this scope and keep checking on every request.
+ */
+const accessScope = new AsyncLocalStorage<{ ttlMs: number }>();
+const cachedAccess = new Map<string, { access: Access; expires: number }>();
+export const AGENT_ACCESS_CACHE_MS = 60_000;
+export function withCachedAccess<T>(fn: () => T, ttlMs = AGENT_ACCESS_CACHE_MS) {
+  return accessScope.run({ ttlMs }, fn);
+}
 export async function centralAccess(subject: string): Promise<Access> {
+  const scope = accessScope.getStore();
+  if (!scope) return fetchCentralAccess(subject);
+  const cached = cachedAccess.get(subject);
+  if (cached && cached.expires > Date.now()) return cached.access;
+  try {
+    const access = await fetchCentralAccess(subject);
+    if (cachedAccess.size > 10_000) cachedAccess.clear();
+    cachedAccess.set(subject, { access, expires: Date.now() + scope.ttlMs });
+    return access;
+  } catch (error) {
+    cachedAccess.delete(subject);
+    throw error;
+  }
+}
+async function fetchCentralAccess(subject: string): Promise<Access> {
   const url = new URL("/internal/v1/access/" + encodeURIComponent(subject), env("KANAME_URL"));
   const response = await fetch(url, {
     headers: { authorization: "Bearer " + env("KANAME_SERVICE_TOKEN") },

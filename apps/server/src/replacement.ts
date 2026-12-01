@@ -147,14 +147,133 @@ async function findProposal(db: Prisma.TransactionClient, ownerId: string, itemI
   return row;
 }
 
-export function registerReplacement(app: FastifyInstance, db: Db, library: LibraryService, storageRoot: string) {
+/**
+ * Review of proposed replacements: the site card and MCP call the same actions.
+ * A staged local file stays protected from the sweep while an action holds it.
+ */
+export class ReplacementActions {
+  readonly active = new Set<string>();
+  constructor(private db: Db, private library: LibraryService, readonly storageRoot: string) {}
+
+  directory(id: string) {
+    return storagePath(this.storageRoot, stageDirectory(id));
+  }
+  async removeStage(id: string) {
+    await rm(this.directory(id), { recursive: true, force: true });
+    await release(this.db, "stage-" + id);
+  }
+
+  async list(ownerId: string, itemId?: string) {
+    if (itemId) await checkItem(this.db, ownerId, itemId);
+    const rows = await this.db.sourceProposal.findMany({
+      where: {
+        ownerId, status: "pending", ...(itemId && { itemId }),
+        OR: [{ kind: "youtube" }, { kind: "local", createdAt: { gte: new Date(Date.now() - stagedLifetime) } }],
+      },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: 500,
+    });
+    return rows.map(proposalDto);
+  }
+
+  async checkYoutube(ownerId: string, itemId: string, proposalId: string) {
+    const row = await findProposal(this.db, ownerId, itemId, proposalId);
+    pending(row);
+    invariant(row.kind === "youtube" && row.url, 400, "replacement_video_required", "Укажите ссылку на ролик YouTube");
+    if (row.metadataJson) return proposalDto(row);
+    const preview = await previewYoutube(this.db, ownerId, itemId, row.url);
+    const updated = await this.db.sourceProposal.updateMany({
+      where: { id: row.id, ownerId, itemId, status: "pending" },
+      data: { metadataJson: JSON.stringify(preview) },
+    });
+    invariant(updated.count, 409, "replacement_resolved", "Предложение уже обработано");
+    return proposalDto({ ...row, metadataJson: JSON.stringify(preview) });
+  }
+
+  async confirm(ownerId: string, itemId: string, proposalId: string, clearVisualRevision?: number) {
+    const { db, library, storageRoot } = this;
+    await checkItem(db, ownerId, itemId);
+    const row = await findProposal(db, ownerId, itemId, proposalId);
+    if (row.status === "confirmed") return { ok: true };
+    pending(row);
+    const preview = readPreview(row);
+    invariant(preview, 409, "replacement_preview_required", "Сначала проверьте источник");
+    if (row.kind === "youtube") {
+      await db.$transaction(async (tx) => {
+        const current = await findProposal(tx, ownerId, itemId, proposalId);
+        if (current.status === "confirmed") return;
+        pending(current);
+        const { url } = current;
+        invariant(url, 400, "replacement_video_required", "Укажите ссылку на ролик YouTube");
+        await detachForReplacement(tx,ownerId,itemId,clearVisualRevision);
+        const sourceId = await attachYoutube(tx, ownerId, itemId, url, preview);
+        await tx.item.update({ where: { id: itemId, ownerId }, data: { preferredSourceId: sourceId } });
+        await tx.sourceProposal.update({ where: { id: proposalId }, data: { status: "confirmed" } });
+      });
+    } else {
+      const composition = await db.item.findFirstOrThrow({where:{id:itemId,ownerId},select:{visualRevision:true,visual:{select:{itemId:true}}}});
+      invariant(!composition.visual || composition.visualRevision === clearVisualRevision,409,"visual_attached","Сначала подтвердите снятие текущего видеоряда");
+      const claimed = await db.sourceProposal.updateMany({
+        where: { id: proposalId, ownerId, itemId, status: "pending" },
+        data: { status: "applying" },
+      });
+      invariant(claimed.count, 409, "replacement_resolved", "Предложение уже обработано");
+      this.active.add(proposalId);
+      try {
+        const path = row.stagedPath;
+        invariant(path && path === join(stageDirectory(proposalId), basename(path)) &&
+          Date.now() - row.createdAt.getTime() < stagedLifetime,
+          422, "replacement_file_missing", "Загрузка истекла. Выберите файл заново.");
+        const staged = storagePath(storageRoot, path);
+        invariant((await lstat(staged).catch(() => null))?.isFile(),
+          422, "replacement_file_missing", "Загруженный файл недоступен. Выберите его заново.");
+        await library.importLocal(ownerId, staged, {
+          itemId, uploadReservation: "stage-" + proposalId,
+          applyReplacement: async (tx: Prisma.TransactionClient, sourceId: string) => {
+            await detachForReplacement(tx,ownerId,itemId,clearVisualRevision);
+            await tx.sourceProposal.update({
+              where: { id: proposalId, ownerId, itemId, status: "applying" },
+              data: { status: "confirmed", stagedPath: null },
+            });
+            await tx.item.update({ where: { id: itemId, ownerId }, data: { preferredSourceId: sourceId } });
+          },
+        });
+      } catch (error) {
+        await db.sourceProposal.updateMany({
+          where: { id: proposalId, ownerId, itemId, status: "applying" },
+          data: { status: "failed", stagedPath: null },
+        });
+        throw error;
+      } finally {
+        await this.removeStage(proposalId);
+        this.active.delete(proposalId);
+      }
+    }
+    if (clearVisualRevision !== undefined) await recoverWriters(db, ownerId);
+    return { ok: true };
+  }
+
+  async decline(ownerId: string, itemId: string, proposalId: string) {
+    await checkItem(this.db, ownerId, itemId);
+    const row = await findProposal(this.db, ownerId, itemId, proposalId);
+    if (row.status !== "declined") {
+      pending(row);
+      const changed = await this.db.sourceProposal.updateMany({
+        where: { id: proposalId, ownerId, itemId, status: "pending" },
+        data: { status: "declined", stagedPath: null },
+      });
+      invariant(changed.count, 409, "replacement_resolved", "Предложение уже обработано");
+    }
+    if (row.kind === "local") await this.removeStage(proposalId);
+    return { ok: true };
+  }
+}
+
+export function registerReplacement(app: FastifyInstance, db: Db, actions: ReplacementActions, storageRoot: string) {
   const base = "/api/items/:id/replacements";
-  const active = new Set<string>();
-  const directory = (id: string) => storagePath(storageRoot, stageDirectory(id));
-  const removeStage = async (id: string) => {
-    await rm(directory(id), { recursive: true, force: true });
-    await release(db, "stage-" + id);
-  };
+  const active = actions.active;
+  const directory = (id: string) => actions.directory(id);
+  const removeStage = (id: string) => actions.removeStage(id);
 
   async function sweepStaging() {
     const cutoff = new Date(Date.now() - stagedLifetime);
@@ -247,14 +366,7 @@ export function registerReplacement(app: FastifyInstance, db: Db, library: Libra
   app.get(base, async (request, reply) => {
     const { ownerId, itemId } = await scope(request);
     reply.header("cache-control", "private, no-store");
-    const rows = await db.sourceProposal.findMany({
-      where: {
-        ownerId, itemId, status: "pending",
-        OR: [{ kind: "youtube" }, { kind: "local", createdAt: { gte: new Date(Date.now() - stagedLifetime) } }],
-      },
-      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-    });
-    return { proposals: rows.map(proposalDto) };
+    return { proposals: await actions.list(ownerId, itemId) };
   });
 
   app.post(`${base}/preview`, async (request) => {
@@ -271,97 +383,17 @@ export function registerReplacement(app: FastifyInstance, db: Db, library: Libra
 
   app.post(`${base}/:proposalId/preview`, async (request) => {
     const { ownerId, itemId } = await scope(request);
-    const proposalId = proposalIdOf(request);
-    const row = await findProposal(db, ownerId, itemId, proposalId);
-    pending(row);
-    invariant(row.kind === "youtube" && row.url, 400, "replacement_video_required", "Укажите ссылку на ролик YouTube");
-    if (row.metadataJson) return { proposal: proposalDto(row) };
-    const preview = await previewYoutube(db, ownerId, itemId, row.url);
-    const updated = await db.sourceProposal.updateMany({
-      where: { id: row.id, ownerId, itemId, status: "pending" },
-      data: { metadataJson: JSON.stringify(preview) },
-    });
-    invariant(updated.count, 409, "replacement_resolved", "Предложение уже обработано");
-    return { proposal: proposalDto({ ...row, metadataJson: JSON.stringify(preview) }) };
+    return { proposal: await actions.checkYoutube(ownerId, itemId, proposalIdOf(request)) };
   });
 
   app.post(`${base}/:proposalId/confirm`, async (request) => {
     const {clearVisualRevision} = z.object({clearVisualRevision:z.number().int().nonnegative().optional()}).parse(request.body ?? {});
     const { ownerId, itemId } = await scope(request);
-    const proposalId = proposalIdOf(request);
-    const row = await findProposal(db, ownerId, itemId, proposalId);
-    if (row.status === "confirmed") return { ok: true };
-    pending(row);
-    const preview = readPreview(row);
-    invariant(preview, 409, "replacement_preview_required", "Сначала проверьте источник");
-    if (row.kind === "youtube") {
-      await db.$transaction(async (tx) => {
-        const current = await findProposal(tx, ownerId, itemId, proposalId);
-        if (current.status === "confirmed") return;
-        pending(current);
-        const { url } = current;
-        invariant(url, 400, "replacement_video_required", "Укажите ссылку на ролик YouTube");
-        await detachForReplacement(tx,ownerId,itemId,clearVisualRevision);
-        const sourceId = await attachYoutube(tx, ownerId, itemId, url, preview);
-        await tx.item.update({ where: { id: itemId, ownerId }, data: { preferredSourceId: sourceId } });
-        await tx.sourceProposal.update({ where: { id: proposalId }, data: { status: "confirmed" } });
-      });
-    } else {
-      const composition = await db.item.findFirstOrThrow({where:{id:itemId,ownerId},select:{visualRevision:true,visual:{select:{itemId:true}}}});
-      invariant(!composition.visual || composition.visualRevision === clearVisualRevision,409,"visual_attached","Сначала подтвердите снятие текущего видеоряда");
-      const claimed = await db.sourceProposal.updateMany({
-        where: { id: proposalId, ownerId, itemId, status: "pending" },
-        data: { status: "applying" },
-      });
-      invariant(claimed.count, 409, "replacement_resolved", "Предложение уже обработано");
-      active.add(proposalId);
-      try {
-        const path = row.stagedPath;
-        invariant(path && path === join(stageDirectory(proposalId), basename(path)) &&
-          Date.now() - row.createdAt.getTime() < stagedLifetime,
-          422, "replacement_file_missing", "Загрузка истекла. Выберите файл заново.");
-        const staged = storagePath(storageRoot, path);
-        invariant((await lstat(staged).catch(() => null))?.isFile(),
-          422, "replacement_file_missing", "Загруженный файл недоступен. Выберите его заново.");
-        await library.importLocal(ownerId, staged, {
-          itemId, uploadReservation: "stage-" + proposalId,
-          applyReplacement: async (tx: Prisma.TransactionClient, sourceId: string) => {
-            await detachForReplacement(tx,ownerId,itemId,clearVisualRevision);
-            await tx.sourceProposal.update({
-              where: { id: proposalId, ownerId, itemId, status: "applying" },
-              data: { status: "confirmed", stagedPath: null },
-            });
-            await tx.item.update({ where: { id: itemId, ownerId }, data: { preferredSourceId: sourceId } });
-          },
-        });
-      } catch (error) {
-        await db.sourceProposal.updateMany({
-          where: { id: proposalId, ownerId, itemId, status: "applying" },
-          data: { status: "failed", stagedPath: null },
-        });
-        throw error;
-      } finally {
-        await removeStage(proposalId);
-        active.delete(proposalId);
-      }
-    }
-    if (clearVisualRevision !== undefined) await recoverWriters(db, ownerId);
-    return { ok: true };
+    return actions.confirm(ownerId, itemId, proposalIdOf(request), clearVisualRevision);
   });
 
   app.post(`${base}/:proposalId/decline`, async (request) => {
     const { ownerId, itemId } = await scope(request);
-    const proposalId = proposalIdOf(request);
-    const row = await findProposal(db, ownerId, itemId, proposalId);
-    if (row.status !== "declined") {
-      pending(row);
-      const changed = await db.sourceProposal.updateMany({
-        where: { id: proposalId, ownerId, itemId, status: "pending" },
-        data: { status: "declined", stagedPath: null },
-      });
-      invariant(changed.count, 409, "replacement_resolved", "Предложение уже обработано");
-    }
-    if (row.kind === "local") await removeStage(proposalId);
-    return { ok: true };
+    return actions.decline(ownerId, itemId, proposalIdOf(request));
   });
 }

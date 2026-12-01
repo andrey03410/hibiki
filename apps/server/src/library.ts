@@ -39,7 +39,7 @@ import type {
   Performance,
   Voice,
 } from "@hibiki/contracts";
-import { missingClassification, playbackModeSchema, playlistDefinitionSchema } from "@hibiki/contracts";
+import { MAX_BATCH_ITEMS, missingClassification, playbackModeSchema, playlistDefinitionSchema } from "@hibiki/contracts";
 import { collectReferences, InvalidPlaylistError, resolvePlaylist, usesPrivateHistory } from "@hibiki/core";
 
 import { listTags, tagDto, saveTag } from "./taxonomy";
@@ -855,31 +855,56 @@ export class LibraryService {
     return item;
   }
 
-  async updateItems(ownerId: string, changes: Array<ItemPatch & { id: string }>, expectedRevision?: string) {
+  updateItems(ownerId: string, changes: Array<ItemPatch & { id: string }>, expectedRevision?: string): Promise<ItemDto[]>;
+  updateItems(ownerId: string, changes: Array<ItemPatch & { id: string }>, expectedRevision: string | undefined, hydrate: false): Promise<string[]>;
+  /** All changes apply together or none. One read of the batch, tag links written per batch. */
+  async updateItems(ownerId: string, changes: Array<ItemPatch & { id: string }>, expectedRevision?: string, hydrate = true) {
+    invariant(changes.length <= 10_000, 400, "item_count", "Слишком много изменений за один раз");
+    const ids = changes.map(change => change.id);
+    invariant(new Set(ids).size === ids.length, 400, "duplicate_item", "Каждая запись может встречаться в пакете один раз");
+    for (const input of changes) {
+      invariant(input.tagIds === undefined || (input.addTagIds === undefined && input.removeTagIds === undefined),
+        400, "tag_patch", "Укажите либо tagIds целиком, либо addTagIds/removeTagIds");
+      if (input.title !== undefined)
+        invariant(input.title.trim() && input.title.length <= 500, 400, "invalid_title",
+          "Название должно содержать от 1 до 500 символов");
+    }
     return this.db.$transaction(async tx => {
       if (expectedRevision !== undefined) {
         const { libraryRevision } = await tx.user.findUniqueOrThrow({ where: { id: ownerId }, select: { libraryRevision: true } });
         invariant(String(libraryRevision) === expectedRevision, 409, "library_changed", "Медиатека изменилась, обновите предпросмотр");
       }
-      const results = [];
+      const rows = new Map<string, { performance: string; voices: string; tags: Array<any> }>();
+      for (let start = 0; start < ids.length; start += 500) {
+        for (const row of await tx.item.findMany({
+          where: { ownerId, id: { in: ids.slice(start, start + 500) } },
+          select: { id: true, performance: true, voices: true, tags: ownedItemInclude(ownerId).tags },
+        })) rows.set(row.id, row);
+      }
+      const missing = ids.find(id => !rows.has(id));
+      invariant(!missing, 404, "item_not_found", ids.length === 1 ? "Медиа не найдено" : `Медиа ${missing} не найдено`);
+      const requestedTags = new Set(changes.flatMap(input => [...input.tagIds ?? [], ...input.addTagIds ?? []]));
+      const known = new Map((await tx.tag.findMany({ where: { ownerId, id: { in: [...requestedTags] } } })).map(tag => [tag.id, tag]));
+      invariant(known.size === requestedTags.size, 404, "tag_not_found", "Один из тегов не найден");
+      const additions: Array<{ itemId: string; tagId: string }> = [];
       for (const input of changes) {
         const { id } = input;
-        const current = await tx.item.findFirst({
-          where: { id, ownerId }, include: { tags: ownedItemInclude(ownerId).tags },
-        });
-        invariant(current, 404, "item_not_found", "Медиа не найдено");
-        if (input.title !== undefined)
-          invariant(input.title.trim() && input.title.length <= 500, 400, "invalid_title",
-            "Название должно содержать от 1 до 500 символов");
+        const current = rows.get(id)!;
         let tags = current.tags.map(({ tag }) => tag);
-        if (input.tagIds !== undefined) {
-          const ids = new Set([...input.tagIds, ...tags.filter(tag => tag.archived).map(tag => tag.id)]);
-          tags = await tx.tag.findMany({ where: { ownerId, id: { in: [...ids] } } });
-          invariant(tags.length === ids.size, 404, "tag_not_found", "Один из тегов не найден");
-          await tx.itemTag.deleteMany({ where: { itemId: id, tagId: { notIn: [...ids] } } });
-          const existing = new Set(current.tags.map(link => link.tagId));
-          const additions = [...ids].filter(tagId => !existing.has(tagId)).map(tagId => ({ itemId: id, tagId }));
-          if (additions.length) await tx.itemTag.createMany({ data: additions });
+        const existing = new Set(tags.map(tag => tag.id));
+        let target: Set<string> | undefined;
+        if (input.tagIds !== undefined)
+          target = new Set([...input.tagIds, ...tags.filter(tag => tag.archived).map(tag => tag.id)]);
+        else if (input.addTagIds?.length || input.removeTagIds?.length) {
+          const removed = new Set(input.removeTagIds ?? []);
+          target = new Set([...existing, ...input.addTagIds ?? []].filter(tagId => !removed.has(tagId)));
+        }
+        if (target) {
+          const kept = new Map(tags.map(tag => [tag.id, tag]));
+          tags = [...target].map(tagId => kept.get(tagId) ?? known.get(tagId)!);
+          const dropped = [...existing].filter(tagId => !target.has(tagId));
+          if (dropped.length) await tx.itemTag.deleteMany({ where: { itemId: id, tagId: { in: dropped } } });
+          additions.push(...[...target].filter(tagId => !existing.has(tagId)).map(tagId => ({ itemId: id, tagId })));
         }
         const performance = input.performance ?? current.performance as Performance;
         const voices: Voice[] = performance === "vocal"
@@ -890,40 +915,63 @@ export class LibraryService {
           invariant(!missing.length, 422, "incomplete_classification",
             "Для завершения разметки укажите: " + missing.map(field => names[field]).join(", "));
         }
-        const row = await tx.item.update({
-          where: { id }, data: { title: input.title?.trim(), performance, voices: JSON.stringify(voices) },
-          include: ownedItemInclude(ownerId),
+        await tx.item.update({
+          where: { id }, data: { title: input.title?.trim(), performance, voices: JSON.stringify(voices), favorite: input.favorite },
+          select: { id: true },
         });
-        results.push(itemDto(row));
+      }
+      for (let start = 0; start < additions.length; start += 500)
+        await tx.itemTag.createMany({ data: additions.slice(start, start + 500) });
+      if (!hydrate) return ids;
+      const results: ItemDto[] = [];
+      for (let start = 0; start < ids.length; start += 150) {
+        const loaded = new Map((await tx.item.findMany({
+          where: { ownerId, id: { in: ids.slice(start, start + 150) } }, include: ownedItemInclude(ownerId),
+        })).map(row => [row.id, itemDto(row)]));
+        results.push(...ids.slice(start, start + 150).map(id => loaded.get(id)!));
       }
       return decorateSharedItems(tx, ownerId, results, this);
     }, { timeout: 120_000 });
   }
   async deleteItem(ownerId: string, id: string) {
+    await this.deleteItems(ownerId, [id]);
+  }
+
+  /**
+   * Deletes own items together: all or none. Reads only the requested items and the
+   * owner's playlist definitions, never a snapshot of the whole library.
+   */
+  async deleteItems(ownerId: string, requested: string[]) {
+    const ids = [...new Set(requested)];
+    invariant(ids.length > 0 && ids.length <= MAX_BATCH_ITEMS, 400, "item_count",
+      `Укажите от 1 до ${MAX_BATCH_ITEMS} записей`);
     const removedHashes = await this.db.$transaction(async (tx) => {
-      const snapshot = await this.snapshotWith(ownerId, tx);
-      invariant(
-        snapshot.items.some((item) => item.id === id),
-        404,
-        "item_not_found",
-        "Медиа не найдено",
-      );
-      const uses = snapshot.playlists.filter((p) =>
-        collectReferences(p.definition.rule).itemIds.includes(id),
-      );
+      const found = await tx.item.findMany({ where: { ownerId, id: { in: ids } }, select: { id: true } });
+      const missing = ids.find(id => !found.some(item => item.id === id));
+      invariant(!missing, 404, "item_not_found", ids.length === 1 ? "Медиа не найдено" : `Медиа ${missing} не найдено`);
+      const wanted = new Set(ids);
+      const playlists = (await tx.playlist.findMany({
+        where: { ownerId }, select: { id: true, title: true, definitionJson: true },
+      })).flatMap(row => {
+        const parsed = playlistDefinitionSchema.safeParse(JSON.parse(row.definitionJson));
+        if (parsed.success) return [{ ...row, definition: parsed.data }];
+        // An unreadable definition might still reference the item: refuse rather than leave a dangling id.
+        invariant(![...wanted].some(id => row.definitionJson.includes(JSON.stringify(id))), 409, "item_in_use",
+          `Медиа упоминается в плейлисте «${row.title}», который не удаётся прочитать`);
+        return [];
+      });
+      const uses = playlists.filter(p => collectReferences(p.definition.rule).itemIds.some(id => wanted.has(id)));
       invariant(
         !uses.length,
         409,
         "item_in_use",
         `Медиа используется в плейлистах: ${uses.map((p) => p.title).join(", ")}`,
       );
-      for (const playlist of snapshot.playlists) {
-        if (!playlist.definition.manualOrder?.includes(id)) continue;
+      for (const playlist of playlists) {
+        if (!playlist.definition.manualOrder?.some(id => wanted.has(id))) continue;
         const definition = {
           ...playlist.definition,
-          manualOrder: playlist.definition.manualOrder.filter(
-            (itemId) => itemId !== id,
-          ),
+          manualOrder: playlist.definition.manualOrder.filter(itemId => !wanted.has(itemId)),
         };
         await tx.playlist.update({
           where: { id: playlist.id },
@@ -934,22 +982,25 @@ export class LibraryService {
         });
       }
       await lockStorage(tx);
-      const oldVisual = await tx.itemVisual.findUnique({where:{itemId:id}});
-      const fileIds = (await tx.source.findMany({ where: { ownerId, itemId: id }, select: { fileId: true } })).map(source => source.fileId);
-      await tx.item.delete({ where: { id } });
-      await cleanupPreviousVisual(tx, ownerId, oldVisual);
-      // Files of the deleted item leave disk and quota unless another item uses them.
-      await retireUnusedFiles(tx, ownerId, fileIds);
+      const sources = await tx.source.findMany({
+        where: { ownerId, itemId: { in: ids } }, select: { fileId: true, file: { select: { hash: true } } },
+      });
+      const visuals = await tx.itemVisual.findMany({ where: { itemId: { in: ids } } });
+      await tx.item.deleteMany({ where: { ownerId, id: { in: ids } } });
+      for (const visual of visuals) await cleanupPreviousVisual(tx, ownerId, visual);
+      // Files of the deleted items leave disk and quota unless another item uses them.
+      await retireUnusedFiles(tx, ownerId, sources.map(source => source.fileId));
       const settings = await tx.setting.findUnique({
         where: { userId: ownerId },
       });
       if (settings)
         await this.writeSettings(ownerId, JSON.parse(settings.json), tx);
-      return snapshot.items.find(item => item.id === id)!.sources.flatMap(source => source.hash ?? []);
-    });
+      return [...new Set(sources.flatMap(source => source.file?.hash ?? []))];
+    }, { timeout: 120_000 });
     await recoverWriters(this.db, ownerId);
     // Worker maintenance retries after a transient filesystem failure.
     await Promise.all(removedHashes.map(hash => removeUnusedArtwork(this.db, this.storageRoot, ownerId, hash).catch(() => {})));
+    return { deleted: ids.length };
   }
   listTags(ownerId: string, includeArchived = false) {
     return listTags(this.db, ownerId, includeArchived);
@@ -982,6 +1033,7 @@ export class LibraryService {
     },
     id?: string,
     browser = true,
+    expectedRevision?: number,
   ) {
     invariant(
       input.title.trim() && input.title.length <= 200,
@@ -1014,6 +1066,16 @@ export class LibraryService {
         description: input.description?.slice(0, 2000) ?? "",
         definitionJson: JSON.stringify(definition),
       };
+      if (id && expectedRevision !== undefined) {
+        // Compare-and-set inside the write: an edit computed from an older definition never overwrites a newer save.
+        const { count } = await tx.playlist.updateMany({
+          where: { id, ownerId, revision: expectedRevision },
+          data: { ...data, revision: { increment: 1 } },
+        });
+        invariant(count === 1, 409, "playlist_changed",
+          "Плейлист изменился. Получите его заново через playlist_get.");
+        return tx.playlist.findUniqueOrThrow({ where: { id }, include: { youtubeLink: { select: { playlistId: true } } } });
+      }
       return id
         ? tx.playlist.update({
             where: { id },
@@ -1328,6 +1390,15 @@ export class LibraryService {
       ...(!browser && usesHistory && { reasons: {}, excluded: [] }) };
     return { ids, cover, resolved, usesHistory, serverNow: Date.now(), validUntil: Number.isFinite(validUntil) ? validUntil : null,
       excludedCount: result.excluded.length };
+  }
+  /** IDs among the given ones that belong to the owner. */
+  async ownedItemIds(ownerId: string, ids: string[]) {
+    const owned = new Set<string>();
+    for (let start = 0; start < ids.length; start += 500)
+      for (const row of await this.db.item.findMany({
+        where: { ownerId, id: { in: ids.slice(start, start + 500) } }, select: { id: true },
+      })) owned.add(row.id);
+    return owned;
   }
   async getPlaylist(ownerId: string, id: string, tx: Prisma.TransactionClient = this.db) {
     const row = await tx.playlist.findFirst({ where: { id, ownerId }, select: {

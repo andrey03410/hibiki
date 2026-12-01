@@ -73,6 +73,7 @@ export async function replaceSource(
   ownerId: string,
   itemId: string,
   target: { url?: string; sourceId?: string; clearVisualRevision?: number },
+  batchId?: string,
 ) {
   invariant(
     Boolean(target.url) !== Boolean(target.sourceId),
@@ -153,6 +154,7 @@ export async function replaceSource(
             id,
             ownerId,
             kind: "youtube-download",
+            batchId,
             inputJson: JSON.stringify({
               itemId,
               mode: item.kind === "audio" ? "audio" : "video",
@@ -190,6 +192,41 @@ export async function replaceSource(
   }
   if (target.clearVisualRevision !== undefined) await recoverWriters(db, ownerId);
   return result;
+}
+
+/**
+ * Switches several own items to own local sources in one transaction: all or none.
+ * Mirrors the local-source branch of replaceSource, including the visual guard.
+ */
+export async function applyLocalSources(
+  db: Db,
+  root: string,
+  ownerId: string,
+  changes: Array<{ itemId: string; sourceId: string; clearVisualRevision?: number }>,
+) {
+  const results = await db.$transaction(async (tx) => {
+    const applied = [];
+    for (const change of changes) {
+      const item = await tx.item.findFirst({
+        where: { id: change.itemId, ownerId },
+        select: { visualRevision: true, visual: { select: { itemId: true } } },
+      });
+      invariant(item, 404, "item_not_found", `Медиа ${change.itemId} не найдено`);
+      invariant(!item.visual || change.clearVisualRevision !== undefined, 409, "visual_attached",
+        `У записи ${change.itemId} есть видеоряд. Для снятия и замены укажите clearVisualRevision.`);
+      invariant(change.clearVisualRevision === undefined || change.clearVisualRevision === item.visualRevision,
+        409, "visual_revision_conflict", `Видеоряд записи ${change.itemId} изменился.`);
+      const source = await tx.source.findFirst({ where: { id: change.sourceId, ownerId, provider: "local" } });
+      invariant(source, 404, "source_not_found", `Локальный источник ${change.sourceId} не найден`);
+      const result = await useLocalSource(tx, ownerId, change.itemId, source.id, root);
+      await detachForReplacement(tx, ownerId, change.itemId, change.clearVisualRevision);
+      await supersedeDownloads(tx, ownerId, change.itemId);
+      applied.push(result);
+    }
+    return applied;
+  }, { timeout: 120_000 });
+  if (changes.some(change => change.clearVisualRevision !== undefined)) await recoverWriters(db, ownerId);
+  return results;
 }
 
 export async function downloadReplacement(
