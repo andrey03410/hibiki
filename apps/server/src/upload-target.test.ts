@@ -114,6 +114,8 @@ it("refuses foreign cards before issuing links and reports failed uploads", asyn
   expect(await call("media_upload_begin", { files: [{ itemId: theirs.id }] }))
     .toMatchObject({ error: { code: "item_not_found" } });
   const item = await localItem(1);
+  expect(await call("media_upload_begin", { files: [{ itemId: item.id }, { itemId: item.id }] }))
+    .toMatchObject({ error: { code: "duplicate_item" } });
   const begun = await call("media_upload_begin", { operationId: "broken", files: [{ itemId: item.id }] });
   const response = await post(begun.uploads[0].uploadUrl, Buffer.from("not media"), "bad.flac");
   expect(response.status).toBeGreaterThanOrEqual(400);
@@ -127,4 +129,20 @@ it("refuses foreign cards before issuing links and reports failed uploads", asyn
   const { readdir } = await import("node:fs/promises");
   const stored = await readdir(join(ctx.root, "media", ctx.userId), { recursive: true }).catch(() => []);
   expect(stored.filter(name => /\.[a-z0-9]+$/i.test(String(name)))).toHaveLength(1);
+});
+
+it("applies the first file of a target link and ignores extra parts without reporting failure", async () => {
+  const item = await localItem(1);
+  const call = await connect();
+  const begun = await call("media_upload_begin", { operationId: "extra", files: [{ itemId: item.id, retirePrevious: true }] });
+  const form = new FormData();
+  form.append("file", new Blob([new Uint8Array(await flac(1))]), "one.flac");
+  form.append("file", new Blob([new Uint8Array(await flac(2))]), "two.flac");
+  const response = await fetch(begun.uploads[0].uploadUrl, { method: "POST", body: form });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ ignoredFiles: 1 });
+  expect(await call("media_upload_status", { operationId: "extra" })).toMatchObject({ applied: 1, failed: 0 });
+  const card = await ctx.library.getItem(ctx.userId, item.id, true);
+  expect(card.sources).toHaveLength(1);
+  expect(card.sources[0].quality?.audio?.codec).toBe("flac");
 });

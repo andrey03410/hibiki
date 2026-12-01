@@ -49,6 +49,28 @@ describe("batch item operations", () => {
     expect(JSON.parse(row.definitionJson).manualOrder).toEqual(["b"]);
   });
 
+  it("refuses to delete an item mentioned by a playlist it cannot read", async () => {
+    await item("a");
+    await item("b");
+    await ctx.db.playlist.create({ data: {
+      id: "broken", ownerId: ctx.userId, title: "Old schema", definitionJson: JSON.stringify({ version: 0, items: ["a"] }),
+    } });
+    await expect(ctx.library.deleteItems(ctx.userId, ["a"])).rejects.toMatchObject({ code: "item_in_use" });
+    expect(await ctx.library.deleteItems(ctx.userId, ["b"])).toEqual({ deleted: 1 });
+  });
+
+  it("saves a playlist only when the expected revision is still current", async () => {
+    await item("a");
+    const saved = await ctx.library.savePlaylist(ctx.userId, {
+      title: "Rev", definition: { version: 1, sort: "source", rule: { type: "items", ids: ["a"] } },
+    });
+    const input = { title: "Rev", definition: { version: 1 as const, sort: "source" as const, rule: { type: "items" as const, ids: [] } } };
+    await ctx.library.savePlaylist(ctx.userId, { ...input, title: "Site" }, saved.id, true);
+    await expect(ctx.library.savePlaylist(ctx.userId, input, saved.id, false, saved.revision))
+      .rejects.toMatchObject({ code: "playlist_changed" });
+    expect((await ctx.library.getPlaylist(ctx.userId, saved.id)).title).toBe("Site");
+  });
+
   it("does not delete foreign or unknown items", async () => {
     await item("mine");
     await item("theirs", ctx.otherUserId);

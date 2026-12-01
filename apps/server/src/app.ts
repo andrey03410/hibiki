@@ -350,8 +350,15 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
     const items = [];
     let archiveJob;
     let attached: Awaited<ReturnType<typeof attachUploadToItem>> | undefined;
+    let ignoredFiles = 0;
     for await (const part of request.parts(uploadPolicy(archive))) {
       if (part.type !== "file") continue;
+      if (target && attached) {
+        // A target link accepts one file. Extra parts are drained, not reported as a failure of the applied one.
+        ignoredFiles++;
+        part.file.resume();
+        continue;
+      }
       const filename =
         basename(part.filename.replaceAll("\\", "/"))
           .replace(/[\x00-\x1f\x7f]/g, "_")
@@ -386,7 +393,6 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
             archivePath: tmp,
           }, browserAccess(request), hold);
         } else if (target) {
-          invariant(!attached, 400, "one_file", "По этой ссылке загружается один файл");
           attached = await attachUploadToItem(db, library, storageRoot, ownerId, tmp, hold, target);
         } else
           items.push(
@@ -410,7 +416,7 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
     );
     if (attached) {
       const { item, ...rest } = attached;
-      return { items: [item], ...rest };
+      return { items: [item], ...rest, ...(ignoredFiles ? { ignoredFiles } : {}) };
     }
     return archive ? archiveJob : { items };
   };

@@ -103,6 +103,13 @@ export class UploadBatches {
 export function checkUploadFiles(files: UploadFileRequest[]) {
   invariant(files.length > 0 && files.length <= MAX_BATCH_ITEMS, 400, "upload_count",
     `Укажите от 1 до ${MAX_BATCH_ITEMS} файлов`);
+  // Two uploads into one card would race: the later one could retire the earlier fresh file.
+  const seen = new Set<string>();
+  for (const file of files) {
+    if (!file.itemId) continue;
+    invariant(!seen.has(file.itemId), 400, "duplicate_item", `Медиа ${file.itemId} указано в пакете дважды`);
+    seen.add(file.itemId);
+  }
 }
 
 export async function checkUploadTargets(db: Db, ownerId: string, files: UploadFileRequest[]) {

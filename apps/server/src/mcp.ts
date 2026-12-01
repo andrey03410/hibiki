@@ -725,7 +725,7 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
     "playlist_edit_items",
     "Точечно изменить состав плейлиста: добавить (add, after), убрать из ручного состава (remove), исключить (exclude/unexclude), задать ручной порядок (order). Проверяет expectedRevision из playlist_get и сохраняет через те же проверки, что сайт",
     playlistEditSchema,
-    (edit: PlaylistEdit) => editPlaylistItems(s.library, ownerId, edit),
+    (edit: PlaylistEdit) => editPlaylistItems(s.library, ownerId, edit, privateAccess),
   );
   tool(
     "classification_preview",
@@ -845,7 +845,7 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
   );
   tool(
     "history_cleanup_preview",
-    "Предпросмотр очистки истории за период: число попыток, объём и token для history_cleanup_confirm. Без from — с начала; context=true возвращает объём по месяцам",
+    "Предпросмотр очистки истории за период: число попыток, объём и token для history_cleanup_confirm. to обязателен, без from — с начала; context=true возвращает объём по месяцам",
     { from: z.string().optional(), to: z.string().optional(), context: z.boolean().optional() },
     ({ from, to, context }) => context ? s.history.cleanupContext(ownerId) : s.history.cleanupPreview(ownerId, { from, to }),
     true,

@@ -65,7 +65,7 @@ function withExclusions(rule: Rule, exclude: string[], unexclude: Set<string>): 
  * without rewriting the whole rule. Saved through savePlaylist, so validation, cycle
  * checks and private-history rules stay the same as on the site.
  */
-export async function editPlaylistItems(library: LibraryService, ownerId: string, edit: PlaylistEdit) {
+export async function editPlaylistItems(library: LibraryService, ownerId: string, edit: PlaylistEdit, privateAccess = false) {
   const playlist = await library.getPlaylist(ownerId, edit.playlistId);
   invariant(playlist.revision === edit.expectedRevision, 409, "playlist_changed",
     `Плейлист изменился (ревизия ${playlist.revision}). Получите его заново через playlist_get.`);
@@ -100,5 +100,5 @@ export async function editPlaylistItems(library: LibraryService, ownerId: string
   if (!manualOrder) delete definition.manualOrder;
   return library.savePlaylist(ownerId, {
     title: playlist.title, description: playlist.description, definition,
-  }, edit.playlistId, false);
+  }, edit.playlistId, privateAccess, edit.expectedRevision);
 }

@@ -89,6 +89,8 @@ it("reads and writes personal notes and history, including history rules", async
     title: "Not yet heard", definition: { version: 1, sort: "source", rule: { type: "history", condition: "never-started" } },
   });
   expect(rule.id).toBeTruthy();
+  const edited = await call("playlist_edit_items", { playlistId: rule.id, expectedRevision: rule.revision, exclude: ["a"] });
+  expect(edited.definition.rule.type).toBe("difference");
 });
 
 it("reviews proposed replacements, sync preferences, classification and saved shares", async () => {

@@ -954,7 +954,11 @@ export class LibraryService {
         where: { ownerId }, select: { id: true, title: true, definitionJson: true },
       })).flatMap(row => {
         const parsed = playlistDefinitionSchema.safeParse(JSON.parse(row.definitionJson));
-        return parsed.success ? [{ ...row, definition: parsed.data }] : [];
+        if (parsed.success) return [{ ...row, definition: parsed.data }];
+        // An unreadable definition might still reference the item: refuse rather than leave a dangling id.
+        invariant(![...wanted].some(id => row.definitionJson.includes(JSON.stringify(id))), 409, "item_in_use",
+          `Медиа упоминается в плейлисте «${row.title}», который не удаётся прочитать`);
+        return [];
       });
       const uses = playlists.filter(p => collectReferences(p.definition.rule).itemIds.some(id => wanted.has(id)));
       invariant(
@@ -1029,6 +1033,7 @@ export class LibraryService {
     },
     id?: string,
     browser = true,
+    expectedRevision?: number,
   ) {
     invariant(
       input.title.trim() && input.title.length <= 200,
@@ -1061,6 +1066,16 @@ export class LibraryService {
         description: input.description?.slice(0, 2000) ?? "",
         definitionJson: JSON.stringify(definition),
       };
+      if (id && expectedRevision !== undefined) {
+        // Compare-and-set inside the write: an edit computed from an older definition never overwrites a newer save.
+        const { count } = await tx.playlist.updateMany({
+          where: { id, ownerId, revision: expectedRevision },
+          data: { ...data, revision: { increment: 1 } },
+        });
+        invariant(count === 1, 409, "playlist_changed",
+          "Плейлист изменился. Получите его заново через playlist_get.");
+        return tx.playlist.findUniqueOrThrow({ where: { id }, include: { youtubeLink: { select: { playlistId: true } } } });
+      }
       return id
         ? tx.playlist.update({
             where: { id },
