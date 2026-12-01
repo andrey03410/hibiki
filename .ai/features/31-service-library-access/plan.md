@@ -9,7 +9,7 @@
 
 ## Задачи
 
-- [ ] **1. Ключи и личность.** Файлы: `apps/server/src/consumers.ts`, `.env.example`.
+- [x] **1. Ключи и личность.** Файлы: `apps/server/src/consumers.ts`, `.env.example`.
   Тесты: `consumers.test.ts` — ключ ≥ 32, неверный/чужой ключ 401, ключ = `KANAME_*` отвергается,
   subject → пользователь с Kaname (stub fetch, отказ Kaname → 403) и без Kaname (логин);
   подпись: верная, просроченная, срок > 24 ч, другой путь/subject/сервис. Готово, когда
