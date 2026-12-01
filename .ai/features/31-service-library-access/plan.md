@@ -20,7 +20,7 @@
   не видна. Готово: ответы проходят схему контракта.
 - [x] **3. Файлы.** Маршрут `files/:fileId[/stream/:index]`. Тесты: полный ответ, Range 206,
   HEAD, 416, ETag = hash, чужой файл 404, видео-только поток дорожки.
-- [ ] **4. Отметки.** Миграция `ExternalUse`, `external-uses.ts` (`replaceProjectUses`,
+- [x] **4. Отметки.** Миграция `ExternalUse`, `external-uses.ts` (`replaceProjectUses`,
   `externalUsesFor`, `refsCheck`, освобождение осиротевших дорожек), маршруты `uses` и
   `refs/check`. Тесты: замена набора, пропуск чужих, снятие проекта, каскад при удалении
   записи, `refs/check` ok/replaced/missing.

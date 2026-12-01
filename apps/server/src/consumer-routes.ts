@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { librarySearchSchema, tagGroupSchema } from "@hibiki/contracts";
+import { consumerProjectUsesSchema, consumerUseSchema, librarySearchSchema, tagGroupSchema } from "@hibiki/contracts";
+import { checkRefs, replaceProjectUses } from "./external-uses";
 import type { Services } from "./app";
 import type { ArtworkService } from "./artwork";
 import { artworkQuery } from "./artwork";
@@ -120,6 +121,26 @@ export function registerConsumerRoutes(app: FastifyInstance, s: Services, artwor
     reply.header("cache-control", "private, no-store").header("x-content-type-options", "nosniff");
     if (cover.etag) reply.header("etag", cover.etag);
     return reply.type(cover.mime).send(cover.bytes);
+  });
+
+  const projectParams = z.object({ projectId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/) });
+  app.put(route("projects/:projectId/uses"), { bodyLimit: 4 * 1024 * 1024 }, async (request, reply) => {
+    const { consumer, ownerId } = await caller(request, reply);
+    const { projectId } = projectParams.parse(request.params);
+    const input = consumerProjectUsesSchema.extend({ uses: consumerProjectUsesSchema.shape.uses.max(LIMITS.uses) }).parse(request.body);
+    const { stored, ignored } = await replaceProjectUses(db, ownerId, consumer.id, projectId, input);
+    return { stored, ignored };
+  });
+  app.delete(route("projects/:projectId/uses"), async (request, reply) => {
+    const { consumer, ownerId } = await caller(request, reply);
+    const { projectId } = projectParams.parse(request.params);
+    const { removed } = await replaceProjectUses(db, ownerId, consumer.id, projectId, { title: "-", url: "https://-", state: "draft", uses: [] });
+    return { removed };
+  });
+  app.post(route("refs/check"), { bodyLimit: 4 * 1024 * 1024 }, async (request, reply) => {
+    const { ownerId } = await caller(request, reply);
+    const { refs } = z.object({ refs: z.array(consumerUseSchema).max(LIMITS.refs) }).strict().parse(request.body);
+    return { refs: await db.$transaction(tx => checkRefs(tx, ownerId, refs), { timeout: 60_000 }) };
   });
 
   // Files are read by FFmpeg and a headless browser while rendering, so a plain signed URL

@@ -18,6 +18,7 @@ model User {
   suspended Boolean @default(false)
   activities KanameActivity[]
   agentCalls AgentCallDay[]
+  externalUses ExternalUse[]
   holds KanameStorage[]
   @@unique([kanameIssuer, kanameSubject])
   sessions Session[]
@@ -80,6 +81,7 @@ model Item {
   tags ItemTag[]
   sourceProposals SourceProposal[]
   sharedTrack SharedTrack?
+  externalUses ExternalUse[]
   @@index([ownerId, createdAt])
   @@index([ownerId, id])
 }
@@ -479,4 +481,26 @@ model VisualPreparation {
   visualTrack VisualTrack @relation(fields: [visualTrackId], references: [id], onDelete: Cascade)
   @@id([ownerId, fileHash, streamIndex, profile])
   @@index([visualTrackId])
+}
+
+/// A project of a connected service (feature 31) that uses an item, its file or its visual track.
+/// fileId and visualTrackId have no foreign keys: an explicit deletion never waits for a mark.
+model ExternalUse {
+  id String @id
+  ownerId String
+  consumer String
+  projectId String
+  projectTitle String
+  projectUrl String
+  state String
+  itemId String
+  fileId String?
+  visualTrackId String?
+  updatedAt DateTime @updatedAt
+  owner User @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  item Item @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  @@index([ownerId, itemId])
+  @@index([ownerId, fileId])
+  @@index([ownerId, visualTrackId])
+  @@index([ownerId, consumer, projectId])
 }
