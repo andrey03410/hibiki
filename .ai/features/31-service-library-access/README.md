@@ -2,11 +2,11 @@
 id: 31
 title: Медиатека Hibiki для других сервисов
 track: product
-stage: review
+stage: merged
 branch: codex/31-service-library-access
 pr: https://github.com/andrey03410/hibiki/pull/49
 started: 2026-12-01
-merged:
+merged: 2026-12-01
 ---
 
 # 31. Медиатека Hibiki для других сервисов
@@ -26,8 +26,8 @@ merged:
 - [x] Техника — [tech.md](tech.md)
 - [x] План — [plan.md](plan.md)
 - [x] Реализация и QG — [verify.md](verify.md)
-- [ ] Проверка владельцем — автономный режим, без гейта
-- [ ] Влито
+- [x] Проверка владельцем — автономный режим, без гейта
+- [x] Влито
 
 ## Хвосты
 
