@@ -1,0 +1,122 @@
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { z } from "zod";
+import { librarySearchSchema, tagGroupSchema } from "@hibiki/contracts";
+import type { Services } from "./app";
+import type { ArtworkService } from "./artwork";
+import { artworkQuery } from "./artwork";
+import { invariant } from "./errors";
+import { canRunHeavy } from "./kaname";
+import { McpMediaPages } from "./library-pages";
+import { consumerItems, consumerTag } from "./consumer-library";
+import { authenticateConsumer, CONSUMER_PREFIX, consumerUser, SIGNED_URL_MAX_SECONDS } from "./consumers";
+
+const id = z.string().min(1).max(256);
+const LIMITS = { search: 200, items: 200, uses: 5000, refs: 5000 } as const;
+const searchInput = librarySearchSchema.partial().extend({
+  tagId: id.optional(),
+  cursor: id.optional(),
+  limit: z.number().int().min(1).max(LIMITS.search).default(50),
+}).strict();
+
+/**
+ * Read access of connected services to a participant's library (feature 31). The routes
+ * authorize themselves: the service key, then the participant and their Hibiki assignment.
+ */
+export function registerConsumerRoutes(app: FastifyInstance, s: Services, artwork: ArtworkService) {
+  const pages = new McpMediaPages();
+  const { db } = s;
+  async function caller(request: FastifyRequest, reply: FastifyReply) {
+    reply.header("cache-control", "no-store");
+    const consumer = authenticateConsumer(request.headers.authorization);
+    const subject = request.headers["x-kaname-subject"];
+    const { user, access } = await consumerUser(db, typeof subject === "string" ? subject : undefined);
+    return { consumer, ownerId: user.id, access };
+  }
+  const route = (path: string) => CONSUMER_PREFIX + "/" + path;
+
+  app.get(route("capabilities"), async (request, reply) => {
+    reply.header("cache-control", "no-store");
+    const consumer = authenticateConsumer(request.headers.authorization);
+    // The subject is optional here, so a service can check its key and the network path alone.
+    if (request.headers["x-kaname-subject"] !== undefined) await caller(request, reply);
+    return {
+      consumer: { id: consumer.id, title: consumer.title },
+      tagGroups: tagGroupSchema.options,
+      filters: Object.keys(searchInput.shape).filter(name => !["cursor", "limit"].includes(name)),
+      limits: LIMITS,
+      signedUrlMaxSeconds: SIGNED_URL_MAX_SECONDS,
+    };
+  });
+
+  app.post(route("search"), async (request, reply) => {
+    const { ownerId } = await caller(request, reply);
+    const { cursor, limit, tagId, ...search } = searchInput.parse(request.body ?? {});
+    const tagIds = [...new Set([...(search.tagIds ?? []), ...(tagId ? [tagId] : [])])];
+    const filters = librarySearchSchema.parse({ ...search, tagIds });
+    return db.$transaction(async tx => {
+      const results = await pages.read(tx, ownerId, filters, s.library, limit, cursor);
+      const ids = results.slice(0, limit);
+      return { items: await consumerItems(tx, ownerId, ids), nextCursor: results.length > limit ? ids.at(-1)! : null };
+    });
+  });
+
+  app.post(route("items"), async (request, reply) => {
+    const { ownerId } = await caller(request, reply);
+    const { ids } = z.object({ ids: z.array(id).min(1).max(LIMITS.items) }).strict().parse(request.body);
+    const unique = [...new Set(ids)];
+    return db.$transaction(async tx => {
+      const items = await consumerItems(tx, ownerId, unique);
+      const found = new Set(items.map(item => item.id));
+      return { items, missing: unique.filter(itemId => !found.has(itemId)) };
+    });
+  });
+
+  app.get(route("tags"), async (request, reply) => {
+    const { ownerId } = await caller(request, reply);
+    const tags = await db.tag.findMany({ where: { ownerId, archived: false } });
+    return { tags: tags.map(consumerTag).sort((a, b) => a.name.localeCompare(b.name, "ru") || a.id.localeCompare(b.id)) };
+  });
+
+  app.get(route("playlists"), async (request, reply) => {
+    const { ownerId } = await caller(request, reply);
+    return db.$transaction(async tx => {
+      const rows = await tx.playlist.findMany({
+        where: { ownerId }, orderBy: { createdAt: "asc" }, select: { id: true, title: true, trackCount: true, manual: true },
+      });
+      const playlists = [];
+      // The stored count is refreshed in the background; a fresh playlist is counted now.
+      for (const row of rows) playlists.push({ ...row, trackCount: row.trackCount ??
+        await s.library.playlistIds(tx, ownerId, row.id).then(ids => ids.length, () => null) });
+      return { playlists };
+    });
+  });
+
+  app.get(route("playlists/:id/items"), async (request, reply) => {
+    const { ownerId } = await caller(request, reply);
+    const { id: playlistId } = z.object({ id }).parse(request.params);
+    const { offset, limit } = z.object({
+      offset: z.coerce.number().int().nonnegative().default(0),
+      limit: z.coerce.number().int().min(1).max(LIMITS.items).default(50),
+    }).strict().parse(request.query);
+    return db.$transaction(async tx => {
+      const playlist = await tx.playlist.findFirst({ where: { id: playlistId, ownerId }, select: { id: true, title: true } });
+      invariant(playlist, 404, "playlist_not_found", "Плейлист не найден");
+      const ids = await s.library.playlistIds(tx, ownerId, playlistId);
+      const end = offset + limit;
+      return {
+        playlist, items: await consumerItems(tx, ownerId, ids.slice(offset, end)),
+        total: ids.length, nextOffset: end < ids.length ? end : null,
+      };
+    });
+  });
+
+  app.get(route("items/:id/artwork"), async (request, reply) => {
+    const { ownerId, access } = await caller(request, reply);
+    const { id: itemId } = z.object({ id }).parse(request.params);
+    const { size } = artworkQuery.parse(request.query);
+    const cover = await artwork.get(ownerId, itemId, canRunHeavy(access) ? size : undefined);
+    reply.header("cache-control", "private, no-store").header("x-content-type-options", "nosniff");
+    if (cover.etag) reply.header("etag", cover.etag);
+    return reply.type(cover.mime).send(cover.bytes);
+  });
+}

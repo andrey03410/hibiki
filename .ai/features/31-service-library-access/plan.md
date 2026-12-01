@@ -14,7 +14,7 @@
   subject → пользователь с Kaname (stub fetch, отказ Kaname → 403) и без Kaname (логин);
   подпись: верная, просроченная, срок > 24 ч, другой путь/subject/сервис. Готово, когда
   тесты зелёные.
-- [ ] **2. Чтение.** Файлы: `consumer-routes.ts`, `packages/contracts` (`consumerItemSchema`).
+- [x] **2. Чтение.** Файлы: `consumer-routes.ts`, `packages/contracts` (`consumerItemSchema`).
   Тесты: `consumer-routes.test.ts` — search с фильтрами тегов/исполнения/вида и курсором,
   items с `missing`, tags, playlists и состав, artwork, `sourcePath`/`artists`, чужая запись
   не видна. Готово: ответы проходят схему контракта.

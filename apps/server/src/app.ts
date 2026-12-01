@@ -41,6 +41,7 @@ import { registerVisuals } from "./visual-routes";
 import { registerSharing } from "./sharing-routes";
 import { AgentCallJournal } from "./agent-calls";
 import { attachUploadToItem, UploadBatches, type UploadTarget } from "./upload-targets";
+import { registerConsumerRoutes } from "./consumer-routes";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -692,6 +693,7 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
   registerSharing(app, sharing, storageRoot);
   registerVisuals(app, storageRoot);
   registerMcp(app, s);
+  registerConsumerRoutes(app, s, artwork);
   const webRoot = options.webRoot ?? resolve("apps/web/dist");
   if (existsSync(join(webRoot, "index.html"))) {
     await app.register(staticFiles, {
@@ -704,7 +706,7 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
     app.setNotFoundHandler((request, reply) => {
       if (
         request.method === "GET" &&
-        !/^\/(api|files|mcp)(\/|$)/.test(request.url)
+        !/^\/(api|files|mcp|internal)(\/|$)/.test(request.url)
       ) {
         if (request.url.startsWith("/share/")) reply.header("referrer-policy", "strict-origin");
         return reply

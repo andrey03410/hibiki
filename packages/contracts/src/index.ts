@@ -91,6 +91,8 @@ export interface SourceDto {
   audioBytes?: number;
   audioMime?: string;
   audioViewStart?: number;
+  /** A connected service uses exactly this file. */
+  externalUse?: true;
 }
 export interface ItemDto {
   audioQuality?: ItemAudioQualityDto;
@@ -110,6 +112,8 @@ export interface ItemDto {
   voices?: Voice[];
   preferredSourceId?: string;
   shared?: { sharedBy: string; available: boolean; delegated?: true };
+  /** Projects of connected services that use this recording (feature 31). */
+  externalUses?: ExternalUseDto[];
 }
 export type ShareKind = "item" | "playlist";
 export type ShareStatus = "active" | "expired" | "revoked" | "unavailable";
@@ -655,4 +659,62 @@ export function validateCatalog(tags: TagDto[]): void {
     }
   }
   if (roots.length !== tags.length) throw new Error("Цикл в дереве источников");
+}
+
+/**
+ * Library access of a connected service, /internal/consumer/v1 (feature 31).
+ * The wire contract is .ai/features/31-service-library-access/contract.md.
+ */
+export const consumerFileSchema = z.object({
+  sourceId: z.string(), fileId: z.string(), hash: z.string().regex(/^[a-f0-9]{64}$/), mime: z.string(),
+  kind: z.enum(["audio", "video"]), bytes: z.number().int().nonnegative(), duration: z.number().nullable(),
+  hasAudio: z.boolean().nullable(), width: z.number().int().positive().optional(), height: z.number().int().positive().optional(),
+  quality: z.object({ label: z.string(), class: z.string(), format: z.string() }).strict().nullable().optional(),
+}).strict();
+export type ConsumerFile = z.infer<typeof consumerFileSchema>;
+export const consumerVisualSchema = z.object({
+  trackId: z.string(), fileId: z.string(), hash: z.string().regex(/^[a-f0-9]{64}$/),
+  streamIndex: z.number().int().nonnegative().nullable(), revision: z.number().int().nonnegative(), duration: z.number(),
+  width: z.number().int().positive().optional(), height: z.number().int().positive().optional(),
+}).strict();
+export type ConsumerVisual = z.infer<typeof consumerVisualSchema>;
+export const consumerTagSchema = z.object({
+  id: z.string(), name: z.string(), group: tagGroupSchema, parentIds: z.array(z.string()),
+}).strict();
+export type ConsumerTag = z.infer<typeof consumerTagSchema>;
+export const consumerItemSchema = z.object({
+  id: z.string(), title: z.string(), kind: z.enum(["audio", "video"]), duration: z.number().nullable(),
+  performance: performanceSchema, voices: z.array(voiceSchema), favorite: z.boolean(),
+  tags: z.array(consumerTagSchema), sourcePath: z.array(z.string()), artists: z.array(z.string()), extras: z.array(z.string()),
+  preferred: consumerFileSchema.nullable(), files: z.array(consumerFileSchema), visual: consumerVisualSchema.nullable(),
+  artworkPath: z.string().nullable(), playable: z.boolean(),
+}).strict();
+export type ConsumerItem = z.infer<typeof consumerItemSchema>;
+export const consumerUseSchema = z.object({
+  itemId: idSchema, fileId: idSchema.optional(), visualTrackId: idSchema.optional(),
+}).strict();
+export const consumerProjectUsesSchema = z.object({
+  title: z.string().trim().min(1).max(200),
+  url: z.url({ protocol: /^https?$/ }).max(2000),
+  state: z.enum(["draft", "published"]),
+  uses: z.array(consumerUseSchema).max(5000),
+}).strict();
+export type ConsumerProjectUses = z.infer<typeof consumerProjectUsesSchema>;
+export const consumerRefStateSchema = z.object({
+  itemId: z.string(), fileId: z.string().optional(), visualTrackId: z.string().optional(),
+  status: z.enum(["ok", "replaced", "missing"]), item: consumerItemSchema.nullable(),
+}).strict();
+export type ConsumerRefState = z.infer<typeof consumerRefStateSchema>;
+/** One project of a connected service that uses a recording (shown on the site and in MCP). */
+export interface ExternalUseDto {
+  consumer: string;
+  consumerTitle: string;
+  projectId: string;
+  projectTitle: string;
+  url: string;
+  state: "draft" | "published";
+}
+/** Details of the `external_use` refusal: the affected records and where they are used. */
+export interface ExternalUseDetails {
+  items: Array<{ itemId: string; title: string; uses: ExternalUseDto[] }>;
 }
