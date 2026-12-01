@@ -575,12 +575,17 @@ export const itemPatchSchema = z
     title: z.string().trim().min(1).max(1000).optional(),
     kind: mediaKindSchema.optional(),
     tagIds: z.array(idSchema).max(1000).optional(),
+    addTagIds: z.array(idSchema).max(1000).optional(),
+    removeTagIds: z.array(idSchema).max(1000).optional(),
+    favorite: z.boolean().optional(),
     performance: performanceSchema.optional(),
     voices: z.array(voiceSchema).max(2).optional(),
     completeClassification: z.boolean().optional(),
   })
   .strict();
 export type ItemPatch = z.infer<typeof itemPatchSchema>;
+/** Largest list one batch call of the site or MCP accepts (owner decision P04). */
+export const MAX_BATCH_ITEMS = 1000;
 export const jobCreateSchema = z
   .object({
     kind: z.enum([
