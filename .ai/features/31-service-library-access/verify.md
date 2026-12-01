@@ -63,6 +63,29 @@
   - (6) фоновые задания, созданные до появления отметок, выполняются без вопроса — они
     ничего не освобождают.
 
+## Выпуск (01.12.2026)
+
+- **Ключ:** `python3 /srv/kaname/link_sites.py douga hibiki` выдал `CONSUMER_DOUGA_TOKEN`
+  (48 знаков, совпадает с `HIBIKI_SERVICE_TOKEN` Douga), `enable-site.py hibiki --activate`
+  перенёс его в `/srv/friends/env/hibiki.env` (0600). Прежние env сохранены в
+  `/srv/kaname/prior/before-link-sites-20261201/`.
+- **Caddy:** в блоки 8443 и 8444 добавлен `handle @internal { respond 404 }` для `/internal/*`.
+  Копия прежнего Caddyfile — `/srv/friends/backups/Caddyfile.20261201-before-internal`,
+  `caddy validate` ок, inode сохранён, `caddy reload` ок.
+- **Выкладка:** `e0ec099f58d465c1d27bb7e345286880d1731364`,
+  [Production](https://github.com/andrey03410/hibiki/actions/runs/46687698411) — image и deploy success.
+  Три миграции применены, `friends-hibiki-1` и `friends-hibiki-worker-1` healthy.
+- **Проверки после выкладки** (только чтение):
+  - HTTPS 8443: `/` 200, `/api/me` 200.
+  - Снаружи `/internal/consumer/v1/capabilities` — 404.
+  - Из контейнера Douga по `http://hibiki:8790`: без ключа 401, с ключом 200 `{id:"douga",title:"Douga"}`.
+  - От лица andrey: поиск 200, 1052 тега, 27 плейлистов. Отметок пока 0.
+- **Образы** (`df -h /`):
+  - До выкладки 2,0 ГБ свободно. Удалён образ `05a567b7`, освобождено до 2,9 ГБ.
+  - После выкладки Hibiki 2,0 ГБ. Перед выкладкой Douga удалён прежний `d64f190c` — на диске оставалось бы меньше места, чем нужно новому слою Douga (≈1,5 ГБ). Свободно стало 2,8 ГБ.
+  - Для отката образ `d64f190c` снова скачивается из GHCR.
+  - Итог после выкладки обеих площадок: 3,0 ГБ свободно, образов приложений 4 — по одному на запущенный контейнер.
+
 ## Что посмотреть руками
 
 - [ ] В медиатеке у записи, которую использует видео Douga, значок «Douga» и блок «Используется в».
