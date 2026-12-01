@@ -2,7 +2,7 @@
 id: 30
 title: Агент умеет всё, что сайт, и работает пакетами
 track: product
-stage: build
+stage: review
 branch: codex/30-agent-parity
 pr:
 started: 2026-12-01
@@ -26,7 +26,7 @@ merged:
 - [x] Продукт — [product.md](product.md)
 - [x] Техника — [tech.md](tech.md)
 - [x] План — [plan.md](plan.md)
-- [ ] Реализация и QG — verify.md
+- [x] Реализация и QG — [verify.md](verify.md)
 - [ ] Проверка владельцем
 - [ ] Влито
 
