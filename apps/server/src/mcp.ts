@@ -17,18 +17,23 @@ import {
   itemPatchSchema,
   tagInputSchema,
   librarySearchSchema,
+  MAX_BATCH_ITEMS,
 } from "@hibiki/contracts";
 import { collectReferences, validatePlaylist } from "@hibiki/core";
 import type { Services } from "./app";
 import { allowedLocalPath } from "./media";
 import { HttpError, invariant } from "./errors";
 import { proposeReplacement } from "./replacement";
-import { replaceSource } from "./source-selection";
+import { applyLocalSources, replaceSource } from "./source-selection";
+import { cancelJobBatch, createJobBatch, isBatchId, readJobBatch, retryJobBatch, waitForJobs } from "./job-batches";
 import { deleteSources, MAX_SOURCE_DELETIONS } from "./source-removal";
 import { itemSummaries, McpMediaPages } from "./library-pages";
+import { checkUploadFiles, checkUploadTargets, uploadFileSchema, type UploadFileRequest } from "./upload-targets";
 import { hydrateLibraryItems, requireHistoryAccess } from "./library";
 
 const id = z.string().min(1).max(256);
+/** Pending one-time upload links across all owners of this process. */
+const MAX_PENDING_UPLOADS = 5000;
 const doc = z.record(z.string(), z.unknown());
 const sharedReaders = new Set(["playlist_preview", "playlist_explain"]);
 const expiry = z.iso.datetime({ offset: true }).nullable();
@@ -223,11 +228,22 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
   );
   tool(
     "media_get",
-    "Свой item, источники с качеством файла (quality), audioQuality и теги",
-    { itemId: id },
-    async ({itemId}) => {
-      await s.sharing.prefetchForViewer(ownerId, [itemId]);
-      return s.library.getItem(ownerId, itemId, true);
+    "Свой item, источники с качеством файла (quality), audioQuality и теги. itemIds (до 200) читает несколько записей одним вызовом и возвращает {items, missing}.",
+    { itemId: id.optional(), itemIds: z.array(id).min(1).max(200).optional() },
+    async ({itemId, itemIds}: {itemId?: string; itemIds?: string[]}) => {
+      invariant(Boolean(itemId) !== Boolean(itemIds), 400, "item_target", "Укажите itemId или itemIds");
+      if (itemId) {
+        await s.sharing.prefetchForViewer(ownerId, [itemId]);
+        return s.library.getItem(ownerId, itemId, true);
+      }
+      const ids = [...new Set(itemIds!)];
+      await s.sharing.prefetchForViewer(ownerId, ids);
+      return s.db.$transaction(async tx => {
+        const items = (await hydrateLibraryItems(tx, ownerId, ids, true, s.library))
+          .map(item => ({ ...item, tags: item.tags.filter(tag => !tag.archived) }));
+        const found = new Set(items.map(item => item.id));
+        return { items, missing: ids.filter(id => !found.has(id)) };
+      });
     },
     true,
   );
@@ -239,15 +255,58 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
   );
   tool(
     "media_download",
-    "Скачать YouTube-источник в локальный файл того же item",
-    { itemId: id, mode: z.enum(["audio", "video"]).default("video") },
-    (args) => s.jobs.create(ownerId, "youtube-download", args),
+    "Скачать YouTube-источник в локальный файл того же item. itemIds (до 1000) создаёт одно пакетное задание: job_get по его id показывает итог по каждой записи.",
+    {
+      itemId: id.optional(), itemIds: z.array(id).min(1).max(MAX_BATCH_ITEMS).optional(),
+      mode: z.enum(["audio", "video"]).default("video"), operationId: id.optional(),
+    },
+    async ({ itemId, itemIds, mode, operationId }: { itemId?: string; itemIds?: string[]; mode: "audio" | "video"; operationId?: string }) => {
+      invariant(Boolean(itemId) !== Boolean(itemIds), 400, "item_target", "Укажите itemId или itemIds");
+      if (itemId) return s.jobs.create(ownerId, "youtube-download", { itemId, mode });
+      return createJobBatch(s.db, ownerId, "youtube-download", [...new Set(itemIds!)].map(item => ({
+        itemId: item, create: batchId => s.jobs.create(ownerId, "youtube-download", { itemId: item, mode }, false, undefined, batchId),
+      })), operationId);
+    },
   );
   tool(
     "media_replace_source",
     "Сменить источник своей карточки. Укажите URL одного ролика YouTube или ID собственного источника. Для замены локальной версии по URL вернётся jobId.",
     { itemId: id, url: z.string().max(4000).url().optional(), sourceId: id.optional(), clearVisualRevision:z.number().int().nonnegative().optional() },
     args => replaceSource(s.db, s.storageRoot, ownerId, args.itemId, args),
+  );
+  tool(
+    "media_replace_sources",
+    "Пакетно сменить источники своих записей (до 1000). Изменения со sourceId своего локального файла применяются вместе или не применяются вовсе. Изменения с url (или sourceId ссылки YouTube) обрабатываются по записи: применены сразу, поставлены в общее задание (batchId для job_get) или отклонены с причиной.",
+    {
+      changes: z.array(z.object({
+        itemId: id, url: z.string().max(4000).url().optional(), sourceId: id.optional(),
+        clearVisualRevision: z.number().int().nonnegative().optional(),
+      }).strict()).min(1).max(MAX_BATCH_ITEMS),
+      operationId: id.optional(),
+    },
+    async ({ changes, operationId }: { changes: Array<{ itemId: string; url?: string; sourceId?: string; clearVisualRevision?: number }>; operationId?: string }) => {
+      invariant(new Set(changes.map(change => change.itemId)).size === changes.length, 400, "duplicate_item",
+        "Каждая запись может встречаться в пакете один раз");
+      for (const change of changes)
+        invariant(Boolean(change.url) !== Boolean(change.sourceId), 400, "replacement_target",
+          `Для ${change.itemId} укажите один источник: url или sourceId`);
+      const sourceIds = changes.flatMap(change => change.sourceId ? [change.sourceId] : []);
+      const local = new Set((await s.db.source.findMany({
+        where: { ownerId, id: { in: sourceIds }, provider: "local" }, select: { id: true },
+      })).map(row => row.id));
+      const direct = changes.filter(change => change.sourceId && local.has(change.sourceId));
+      const remote = changes.filter(change => !(change.sourceId && local.has(change.sourceId)));
+      const applied = direct.length
+        ? await applyLocalSources(s.db, s.storageRoot, ownerId, direct as Array<{ itemId: string; sourceId: string; clearVisualRevision?: number }>)
+        : [];
+      const queued = remote.length
+        ? await createJobBatch(s.db, ownerId, "replace-source", remote.map(change => ({
+          itemId: change.itemId,
+          create: batchId => replaceSource(s.db, s.storageRoot, ownerId, change.itemId, change, batchId),
+        })), operationId)
+        : undefined;
+      return { applied, ...(queued && { remote: queued }) };
+    },
   );
   tool(
     "media_propose_replacement",
@@ -281,11 +340,14 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
       return { items, failed };
     },
   );
-  const beginUpload = async (archive: boolean, visual?: VisualUpload, streamId?: string) => {
+  const sweepGrants = () => {
     for (const [key, grant] of s.uploadGrants)
       if (grant.expires < Date.now()) s.uploadGrants.delete(key);
+  };
+  const beginUpload = async (archive: boolean, visual?: VisualUpload, streamId?: string) => {
+    sweepGrants();
     invariant(
-      s.uploadGrants.size < 1000,
+      s.uploadGrants.size < MAX_PENDING_UPLOADS,
       429,
       "upload_limit",
       "Слишком много ожидающих загрузок",
@@ -313,8 +375,25 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
     soundSourceId: id.optional(),
     videoStreamIndex: z.number().int().nonnegative().optional(),
   };
-  tool("media_set_visual", "Взять только видеопоток своего источника и привязать его к звуку выбранной песни",
-    { ...visualInputs, visualSourceId: id }, async ({ itemId, visualSourceId, expectedRevision, ...rest }) => {
+  tool("media_set_visual", "Взять только видеопоток своего источника и привязать его к звуку выбранной песни. items (до 1000) назначает видеоряд нескольким песням одним пакетным заданием.",
+    {
+      ...visualMutation, itemId: id.optional(), expectedRevision: z.number().int().nonnegative().optional(),
+      soundSourceId: id.optional(), videoStreamIndex: z.number().int().nonnegative().optional(), visualSourceId: id.optional(),
+      items: z.array(z.object({ ...visualInputs, visualSourceId: id }).strict()).min(1).max(MAX_BATCH_ITEMS).optional(),
+    }, async ({ items, ...single }: Record<string, any>) => {
+      if (items) {
+        invariant(!single.itemId, 400, "item_target", "Укажите itemId или items");
+        return createJobBatch(s.db, ownerId, "visual-set", items.map((entry: Record<string, any>) => ({
+          itemId: entry.itemId,
+          create: (batchId: string) => {
+            const { itemId, ...input } = entry;
+            return s.jobs.createVisualSource(ownerId, itemId, input as never, batchId);
+          },
+        })), single.operationId);
+      }
+      const { itemId, visualSourceId, expectedRevision, ...rest } = single;
+      invariant(itemId && visualSourceId && expectedRevision !== undefined, 400, "visual_target",
+        "Укажите itemId, visualSourceId и expectedRevision либо items");
       const job = await s.jobs.createVisualSource(ownerId, itemId, { ...rest, visualSourceId, expectedRevision });
       return { ...job, jobId: job.id };
     });
@@ -330,22 +409,72 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
     });
   tool(
     "media_upload_begin",
-    "Одноразовая multipart-ссылка загрузки аудио/видео в свою медиатеку",
-    {},
-    () => beginUpload(false),
+    "Одноразовые multipart-ссылки загрузки аудио/видео. Без files — одна ссылка на новую запись. С files (до 1000) — по ссылке на каждый файл; files[].itemId добавляет файл источником существующей записи (замена на FLAC без временной карточки), makePreferred делает его основным, retirePrevious удаляет прежние локальные файлы записи. Итог — media_upload_status с тем же operationId.",
+    {
+      files: z.array(uploadFileSchema).min(1).max(MAX_BATCH_ITEMS).optional(),
+      operationId: id.optional().describe("Повтор с тем же ID возвращает те же ссылки без новых grant"),
+    },
+    async ({ files, operationId }: { files?: UploadFileRequest[]; operationId?: string }) => {
+      if (!files) return beginUpload(false);
+      checkUploadFiles(files);
+      const operation = operationId ?? randomBytes(16).toString("hex");
+      const known = s.uploadBatches.find(ownerId, operation);
+      const expires = known?.expires ?? Date.now() + 15 * 60000;
+      if (!known) {
+        await checkUploadTargets(s.db, ownerId, files);
+        sweepGrants();
+        invariant(s.uploadGrants.size + files.length <= MAX_PENDING_UPLOADS, 429, "upload_limit",
+          `Сейчас можно получить не больше ${MAX_PENDING_UPLOADS - s.uploadGrants.size} ссылок загрузки`);
+      }
+      const batch = known ?? s.uploadBatches.create(ownerId, operation, files, expires);
+      if (!known) batch.entries.forEach((entry, index) => {
+        const file = files[index]!;
+        s.uploadGrants.set(entry.key, {
+          ownerId, expires, archive: false, batchKey: entry.key,
+          ...(file.itemId && { target: {
+            itemId: file.itemId, makePreferred: file.makePreferred, retirePrevious: file.retirePrevious,
+            clearVisualRevision: file.clearVisualRevision,
+          } }),
+        });
+      });
+      const base = process.env.PUBLIC_URL ?? "http://localhost:8790";
+      return {
+        operationId: operation,
+        method: "POST",
+        field: "file",
+        maxBytes: MAX_MEDIA_UPLOAD_BYTES,
+        expiresAt: new Date(expires).toISOString(),
+        uploads: batch.entries.map(entry => ({
+          index: entry.index, itemId: entry.itemId, name: entry.name, state: entry.state,
+          ...(entry.state === "pending" && { uploadUrl: `${base}/api/uploads/${entry.key}` }),
+        })),
+        next: "Отправьте каждый файл multipart-полем file на свой uploadUrl, затем один раз media_upload_status",
+      };
+    },
+  );
+  tool(
+    "media_upload_status",
+    "Итог пакетной загрузки media_upload_begin по operationId: ожидает, применено или ошибка для каждого файла",
+    { operationId: id },
+    async ({ operationId }) => s.uploadBatches.status(ownerId, operationId),
+    true,
   );
   tool(
     "media_update_many",
-    "Пакетно изменить собственные названия/теги; чужие ссылки запрещены",
+    "Пакетно изменить свои записи (до 1000): название, избранное (favorite), теги целиком (tagIds) или по разнице (addTagIds/removeTagIds), исполнение. Все изменения применяются вместе или не применяются. response: summary (по умолчанию) — id, title, kind, duration, audioQuality; ids; full — полные карточки.",
     {
       changes: z
         .array(z.object({ id, ...itemPatchSchema.shape }))
         .min(1)
-        .max(200),
+        .max(MAX_BATCH_ITEMS),
+      response: z.enum(["summary", "ids", "full"]).default("summary"),
     },
-    async (args) => ({
-      items: await s.library.updateItems(ownerId, args.changes),
-    }),
+    async ({ changes, response }) => {
+      if (response === "full") return { items: await s.library.updateItems(ownerId, changes) };
+      const ids = await s.library.updateItems(ownerId, changes, undefined, false);
+      if (response === "ids") return { updated: ids.length, ids };
+      return { updated: ids.length, items: await s.db.$transaction(tx => itemSummaries(tx, ownerId, ids)) };
+    },
   );
   tool(
     "media_delete",
@@ -355,6 +484,15 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
       await s.library.deleteItem(ownerId, args.itemId);
       return { ok: true };
     },
+  );
+  tool(
+    "media_delete_many",
+    "Удалить несколько своих записей (до 1000) вместе с их неиспользуемыми файлами. Все удаляются вместе или ни одна; запись из правил плейлистов не удаляется. Отмены нет.",
+    {
+      itemIds: z.array(id).min(1).max(MAX_BATCH_ITEMS),
+      confirm: z.literal(true).describe("Подтверждение безвозвратного удаления записей"),
+    },
+    ({ itemIds }) => s.library.deleteItems(ownerId, itemIds),
   );
   tool(
     "media_delete_sources",
@@ -547,12 +685,9 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
     async () => ({ jobs: await s.jobs.list(ownerId) }),
     true,
   );
-  tool(
-    "job_get",
-    "Статус, прогресс и отчёт своего задания",
-    { jobId: id },
-    async (args) => {
-      const job = await s.jobs.get(ownerId, args.jobId);
+  const jobView = async (jobId: string): Promise<Record<string, unknown> & { state: string }> => {
+    if (isBatchId(jobId)) return readJobBatch(s.db, ownerId, jobId);
+    const job = await s.jobs.get(ownerId, jobId);
       const result = job.result as Record<string, unknown> | undefined;
       const download = job.kind === "export" && job.state === "done"
         && !result?.replacedBy && !result?.expired && !result?.invalid
@@ -567,6 +702,20 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
           ...(Boolean(result?.privateDataExcluded) && { privateDataHint: "Агентский доступ к личным копиям включается в Настройки → Перенос." }),
         } : {}),
       };
+  };
+  tool(
+    "job_get",
+    "Статус, прогресс и отчёт своего задания или пакетного задания (id вида batch-…: итог по каждой записи). jobIds (до 100) читает несколько. waitMs (до 25000) ждёт, пока задания не завершатся, вместо частого опроса.",
+    {
+      jobId: id.optional(), jobIds: z.array(id).min(1).max(100).optional(),
+      waitMs: z.number().int().min(0).max(25_000).optional(),
+    },
+    async ({ jobId, jobIds, waitMs }: { jobId?: string; jobIds?: string[]; waitMs?: number }) => {
+      invariant(Boolean(jobId) !== Boolean(jobIds), 400, "job_target", "Укажите jobId или jobIds");
+      const ids = jobId ? [jobId] : [...new Set(jobIds!)];
+      const read = () => Promise.all(ids.map(jobView));
+      const jobs = waitMs ? await waitForJobs(read, waitMs) : await read();
+      return jobId ? jobs[0] : { jobs };
     },
     true,
   );
@@ -574,13 +723,13 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
     "job_cancel",
     "Отменить своё ожидающее/работающее задание",
     { jobId: id },
-    (args) => s.jobs.cancel(ownerId, args.jobId),
+    (args) => isBatchId(args.jobId) ? cancelJobBatch(s.db, s.jobs, ownerId, args.jobId) : s.jobs.cancel(ownerId, args.jobId),
   );
   tool(
     "job_retry",
     "Повторить своё неудачное/отменённое задание",
     { jobId: id },
-    (args) => s.jobs.retry(ownerId, args.jobId),
+    (args) => isBatchId(args.jobId) ? retryJobBatch(s.db, s.jobs, ownerId, args.jobId) : s.jobs.retry(ownerId, args.jobId),
   );
   tool(
     "storage_usage",

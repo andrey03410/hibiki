@@ -11,7 +11,7 @@ import { pipeline } from "node:stream/promises";
 import { createWriteStream } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { z, ZodError } from "zod";
-import type { UserDto } from "@hibiki/contracts";
+import type { ItemDto, UserDto } from "@hibiki/contracts";
 import { librarySearchSchema, itemPatchSchema, playlistDefinitionSchema, tagInputSchema } from "@hibiki/contracts";
 import type { Db } from "./db";
 import { canRunHeavy, env, kanameEnabled, markActivity, meterStorage, ownerAccess, requireHeavy } from "./kaname";
@@ -39,6 +39,7 @@ import { registerYoutubeSync } from "./youtube-sync";
 import { ShareService } from "./sharing";
 import { registerVisuals } from "./visual-routes";
 import { registerSharing } from "./sharing-routes";
+import { attachUploadToItem, UploadBatches, type UploadTarget } from "./upload-targets";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -57,6 +58,10 @@ export interface UploadGrant {
   archive: boolean;
   visual?: VisualUpload;
   streamId?: string;
+  /** Existing item the uploaded file joins as a source (media_upload_begin files[].itemId). */
+  target?: UploadTarget;
+  /** Key of this grant inside a multi-file upload batch, for media_upload_status. */
+  batchKey?: string;
 }
 export interface Services {
   db: Db;
@@ -66,6 +71,7 @@ export interface Services {
   sharing: ShareService;
   storageRoot: string;
   uploadGrants: Map<string, UploadGrant>;
+  uploadBatches: UploadBatches;
 }
 const playlistInput = z
   .object({
@@ -94,6 +100,7 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
     sharing,
     storageRoot,
     uploadGrants: new Map(),
+    uploadBatches: new UploadBatches(),
   };
   const app = Object.assign(
     Fastify({ logger: false, bodyLimit: 2 * 1024 * 1024, requestTimeout: 0 }),
@@ -315,6 +322,7 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
     request: any,
     ownerId: string,
     archive = false,
+    target?: UploadTarget,
   ) => {
     const access = await ownerAccess(db, ownerId);
     const estimate = Number(request.headers["content-length"]);
@@ -323,6 +331,7 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
     await mkdir(dir, { recursive: true });
     const items = [];
     let archiveJob;
+    let attached: Awaited<ReturnType<typeof attachUploadToItem>> | undefined;
     for await (const part of request.parts(uploadPolicy(archive))) {
       if (part.type !== "file") continue;
       const filename =
@@ -358,6 +367,9 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
           archiveJob = await jobs.create(ownerId, "import", {
             archivePath: tmp,
           }, browserAccess(request), hold);
+        } else if (target) {
+          invariant(!attached, 400, "one_file", "По этой ссылке загружается один файл");
+          attached = await attachUploadToItem(db, library, storageRoot, ownerId, tmp, hold, target);
         } else
           items.push(
             (await library.importLocal(ownerId, tmp, { uploadReservation: hold }))
@@ -373,11 +385,15 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
       }
     }
     invariant(
-      archive ? archiveJob : items.length,
+      archive ? archiveJob : attached ?? items.length,
       400,
       "file_required",
       "Выберите файл",
     );
+    if (attached) {
+      const { item, ...rest } = attached;
+      return { items: [item], ...rest };
+    }
     return archive ? archiveJob : { items };
   };
   app.post("/api/items/:id/visual/upload", (request) => receiveVisualUpload(request, s, request.user!.id,
@@ -441,7 +457,19 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
       invariant(reserved.count === 1, 409, "import_busy", "Загрузка архива уже началась");
     }
     if (grant.visual) return receiveVisualUpload(request, s, grant.ownerId, grant.visual);
-    return receiveUpload(request, grant.ownerId, grant.archive);
+    if (!grant.batchKey) return receiveUpload(request, grant.ownerId, grant.archive, grant.target);
+    try {
+      const result = await receiveUpload(request, grant.ownerId, false, grant.target);
+      const { items, ...rest } = result as { items: ItemDto[] };
+      s.uploadBatches.finish(grant.batchKey, { result: { itemId: items[0]?.id, ...rest } });
+      return result;
+    } catch (error) {
+      s.uploadBatches.finish(grant.batchKey, { error: {
+        code: error instanceof HttpError ? error.code : "upload_failed",
+        message: error instanceof Error ? error.message : String(error),
+      } });
+      throw error;
+    }
   });
   app.get("/api/tags", async (request) => ({
     tags: await library.listTags(request.user!.id),

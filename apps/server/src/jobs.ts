@@ -140,7 +140,7 @@ export class JobsService {
   }
   async createVisualSource(ownerId: string, itemId: string, input: {
     expectedRevision: number; visualSourceId: string; soundSourceId?: string; videoStreamIndex?: number; operationId?: string;
-  }) {
+  }, batchId?: string) {
     await ownerAccess(this.db, ownerId);
     const { expectedRevision, visualSourceId, soundSourceId, videoStreamIndex, operationId } = input;
     const inputJson = JSON.stringify({ itemId, expectedRevision, visualSourceId, soundSourceId, videoStreamIndex, operationId });
@@ -159,7 +159,7 @@ export class JobsService {
       const source = await tx.source.count({ where: { id: visualSourceId, ownerId, item: { ownerId },
         provider: "local", OR: [{ status: "available" }, { reason: "unsupported_codec" }], file: { ownerId, NOT: { path: { startsWith: "missing/" } } } } });
       invariant(source, 404, "visual_source_missing", "Источник видеоряда не найден");
-      return tx.job.create({ data: { id, ownerId, kind: "visual-set", inputJson } });
+      return tx.job.create({ data: { id, ownerId, kind: "visual-set", inputJson, batchId } });
     });
     return jobDto(job);
   }
@@ -215,7 +215,7 @@ export class JobsService {
     for (const job of completed) await this.discardVisualInput(job.id);
   }
 
-  async create(ownerId: string, kind: string, input: unknown, browser = false, uploadHold?: string): Promise<JobDto> {
+  async create(ownerId: string, kind: string, input: unknown, browser = false, uploadHold?: string, batchId?: string): Promise<JobDto> {
     const access = await ownerAccess(this.db, ownerId);
     if (kind === "youtube-download") requireHeavy(access);
     invariant(Object.hasOwn(schemas, kind), 400, "job_kind", "Неизвестный тип задания");
@@ -285,7 +285,7 @@ export class JobsService {
           await tx.kanameStorage.update({ where: { id: archiveHold, ownerId }, data: { id: "job-" + id } });
           await retain(tx, "job-" + id);
         }
-        return tx.job.create({ data: { id, ownerId, kind, browserOnly, inputJson: JSON.stringify(parsed),
+        return tx.job.create({ data: { id, ownerId, kind, browserOnly, batchId, inputJson: JSON.stringify(parsed),
           ...(parsed.privateDataExcluded && { resultJson: JSON.stringify({ privateDataExcluded: true }) }),
         } });
       }));
