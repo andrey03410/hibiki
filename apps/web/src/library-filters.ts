@@ -140,3 +140,56 @@ export function rowSource(tags: readonly TagDto[], catalog: TagCatalog, selected
   const sources = tags.filter(tag => !tag.archived && groupOf(tag) === "source");
   return sources.find(tag => selected.includes(tag.id)) ?? sources.find(tag => catalog.matchesAncestor(tag, [...selected])) ?? sources[0];
 }
+
+export type TrailWidths = {
+  /** Container width and the flex gap between items. */
+  width: number;
+  gap: number;
+  /** Crumbs, separators and the current chip, in order. */
+  fixed: readonly number[];
+  insideLabel: number;
+  inside: readonly number[];
+  insideMore: number;
+  nearLabel: number;
+  near: readonly number[];
+  nearMore: number;
+  /** Real list sizes: measured lists may be shorter. */
+  insideTotal?: number;
+  nearTotal?: number;
+};
+
+/** Lines a flex-wrap row of `widths` takes in `width`. */
+export function wrappedLines(widths: readonly number[], width: number, gap: number) {
+  let lines = 0, x = 0;
+  for (const raw of widths) {
+    const w = Math.min(raw, width);
+    if (!lines) { lines = 1; x = w; } else if (x + gap + w <= width + 0.5) x += gap + w;
+    else { lines++; x = w; }
+  }
+  return lines;
+}
+
+/**
+ * How many «inside» and «nearby» chips fit the source trail in `maxLines`.
+ * Both groups stay visible (at least one chip each) and share the room about
+ * 2:1; whatever does not fit goes under the group's «ещё» button.
+ */
+export function fitTrail(m: TrailWidths, maxLines = 2): { inside: number; near: number } {
+  const insideTotal = m.insideTotal ?? m.inside.length, nearTotal = m.nearTotal ?? m.near.length;
+  const layout = (a: number, b: number) => [
+    ...m.fixed,
+    ...(insideTotal ? [m.insideLabel, ...m.inside.slice(0, a), ...(a < insideTotal ? [m.insideMore] : [])] : []),
+    ...(nearTotal ? [m.nearLabel, ...m.near.slice(0, b), ...(b < nearTotal ? [m.nearMore] : [])] : []),
+  ];
+  const fits = (a: number, b: number) => wrappedLines(layout(a, b), m.width, m.gap) <= maxLines;
+  if (fits(m.inside.length, m.near.length)) return { inside: m.inside.length, near: m.near.length };
+  let a = Math.min(1, m.inside.length), b = Math.min(1, m.near.length);
+  for (;;) {
+    const canInside = a < m.inside.length, canNear = b < m.near.length;
+    const preferInside = canInside && (!canNear || a < 2 * Math.max(1, b));
+    const tries: [number, number][] = preferInside ? [[a + 1, b], [a, b + 1]] : [[a, b + 1], [a + 1, b]];
+    const next = tries.find(([x, y]) => x <= m.inside.length && y <= m.near.length && (x > a || y > b) && fits(x, y));
+    if (!next) return { inside: a, near: b };
+    [a, b] = next;
+  }
+}

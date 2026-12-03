@@ -58,6 +58,13 @@
 .lib-trail-label { margin: 0 2px 0 10px; color: var(--text-4); font-size: 12px; }
 .lib-trail-label.first { margin-left: 2px; }
 .lib-more-pop { width: 320px; }
+/* wide screens: the trail fills two lines; a hidden copy measures every chip */
+.lib-trail-box { position: relative; min-width: 0; }
+.lib-trail-measure { position: absolute; top: 0; left: 0; width: 0; height: 0; overflow: hidden; visibility: hidden; pointer-events: none; }
+.lib-trail-measure > .lib-trail { width: max-content; flex-wrap: nowrap; animation: none; }
+.lib-trail-measure > .lib-trail > * { flex: none; max-width: none; }
+.lib-trail-measure .ds-chip { max-width: none; }
+.lib-trail-measure-item { display: inline-flex; }
 .ds-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
 .ds-empty { padding: 14px 10px; color: var(--text-4); font-size: 13px; }
 
