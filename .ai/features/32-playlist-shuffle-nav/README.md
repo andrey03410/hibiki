@@ -2,7 +2,7 @@
 id: 32
 title: Перемешивание плейлиста и навигация по разделам
 track: product
-stage: brief
+stage: build
 branch: codex/32-playlist-shuffle-nav
 pr:
 started: 2026-12-03
@@ -21,9 +21,9 @@ merged:
 ## Стадии
 
 - [x] Бриф — [brief.md](brief.md)
-- [ ] Продукт — [product.md](product.md)
-- [ ] Техника — [tech.md](tech.md)
-- [ ] План — [plan.md](plan.md)
+- [x] Продукт — [product.md](product.md)
+- [x] Техника — [tech.md](tech.md)
+- [x] План — [plan.md](plan.md)
 - [ ] Реализация и QG — [verify.md](verify.md)
 - [ ] Проверка владельцем — автономный режим, без гейта
 - [ ] Влито
