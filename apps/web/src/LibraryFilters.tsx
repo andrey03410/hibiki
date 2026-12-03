@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import {
   ArrowDownUp, AudioLines, AudioWaveform, Check, ChevronDown, ChevronRight, CloudSun, Disc3, FolderTree, GalleryHorizontalEnd, Hash, Heart,
   Layers, LayoutGrid, List, Mic, MicVocal, Search, Shuffle, SlidersHorizontal, Sparkle, X,
@@ -8,7 +8,7 @@ import { GenerativeCover, GroupIcon, Popover, QualityBadge, Segmented, TagChip, 
 import { qualityChecked, qualityClassHints, qualityFacetGroups, toggleQuality, type QualityFacetGroup } from "./quality";
 import { tagColor } from "./design/tag-colors";
 import {
-  addTag, clearGroup, currentSource, facetOptions, selectedIn, setGroupMode, sourceChildren, sourceSiblings, sourceTrail,
+  addTag, clearGroup, currentSource, facetOptions, fitTrail, selectedIn, setGroupMode, sourceChildren, sourceSiblings, sourceTrail,
   tagSuggestions, toggleTag, withSource,
 } from "./library-filters";
 import {
@@ -17,6 +17,7 @@ import {
 } from "./library-search";
 import { groupKeys, groupOf, groups, missingLabels, type TagCatalog, type TagGroup } from "./taxonomy";
 import { ArtworkImage } from "./ItemArtwork";
+import { useMobileLayout } from "./design/viewport";
 import { api } from "./api";
 
 type Counts = Readonly<Record<string, number>> | undefined;
@@ -140,43 +141,103 @@ export function SourceTabs({ search, onChange, catalog, counts, total, view, onV
   </div>;
 }
 
+const TRAIL_MEASURED = 80;
+type TrailFit = { inside: number; near: number };
+
 export function SourceTrail({ search, onChange, catalog, counts }: SearchProps) {
   const source = currentSource(search, catalog);
   const more = usePopover();
-  if (!source) return null;
-  const trail = sourceTrail(catalog, source.id);
-  const inside = sourceChildren(catalog, source.id, counts).filter(tag => !counts || counts[tag.id]);
-  const near = sourceSiblings(catalog, source.id, counts).filter(tag => !counts || counts[tag.id]).slice(0, 3);
-  const go = (id: string | undefined) => onChange(current => withSource(current, catalog, id));
-  if (trail.length < 2 && !inside.length) return null;
+  const moreNear = usePopover();
+  const mobile = useMobileLayout();
+  const nav = useRef<HTMLElement>(null);
+  const measure = useRef<HTMLDivElement>(null);
+  const [fit, setFit] = useState<TrailFit>();
+  const trail = source ? sourceTrail(catalog, source.id) : [];
+  const inside = source ? sourceChildren(catalog, source.id, counts).filter(tag => !counts || counts[tag.id]) : [];
+  const near = source ? sourceSiblings(catalog, source.id, counts).filter(tag => !counts || counts[tag.id]) : [];
   const root = trail.length < 2;
-  const shown = inside.slice(0, root ? 8 : 6);
-  return <nav className="lib-trail" aria-label="Раздел источника">
-    {trail.slice(0, -1).map(tag => <React.Fragment key={tag.id}>
-      <button type="button" className="lib-crumb" onClick={() => go(tag.id)}>{tag.name}</button>
-      <ChevronRight size={14} className="lib-crumb-sep" aria-hidden />
-    </React.Fragment>)}
-    {!root && <TagChip tag={source} state="on" size="lg" count={counts?.[source.id]} title="Текущий раздел" />}
-    {inside.length > 0 && <span className={`lib-trail-label ${root ? "first" : ""}`}>{root ? "Разделы" : "внутри"}</span>}
-    {shown.map(tag => <TagChip key={tag.id} tag={tag} state="off" size="lg" count={counts?.[tag.id]} onClick={() => go(tag.id)} enter />)}
-    {inside.length > shown.length && <>
-      <button ref={element => { more.anchorRef.current = element; }} type="button" className="ds-chip lg dashed" onClick={more.toggle}>
-        ещё {inside.length - shown.length}
-      </button>
-      <Popover control={more} className="lib-more-pop" label="Все разделы">
-        <TagList tags={inside.slice(shown.length)} counts={counts} onPick={id => { more.hide(); go(id); }} />
-      </Popover>
-    </>}
-    {!root && near.length > 0 && <span className="lib-trail-label">рядом</span>}
-    {!root && near.map(tag => <TagChip key={tag.id} tag={tag} state="off" size="lg" count={counts?.[tag.id]} onClick={() => go(tag.id)} enter />)}
-  </nav>;
+  const visible = source && !(trail.length < 2 && !inside.length);
+  const nearShown = root ? [] : near;
+  const key = JSON.stringify([source?.id, inside.map(tag => [tag.id, counts?.[tag.id]]), nearShown.map(tag => [tag.id, counts?.[tag.id]])]);
+  // Wide screens: as many chips as two lines hold, measured from the real chips.
+  useLayoutEffect(() => {
+    if (mobile || !visible || !nav.current || !measure.current) { setFit(undefined); return; }
+    const box = nav.current, layer = measure.current;
+    const read = () => {
+      const width = box.clientWidth;
+      if (!width) return;
+      const parts = (name: string) => [...layer.querySelectorAll<HTMLElement>(`[data-m="${name}"]`)].map(element => element.getBoundingClientRect().width);
+      const one = (name: string) => parts(name)[0] ?? 0;
+      const gap = parseFloat(getComputedStyle(box).columnGap) || 6;
+      const next = fitTrail({
+        width, gap, fixed: parts("fixed"), insideLabel: one("il"), inside: parts("i"), insideMore: one("im"),
+        nearLabel: one("nl"), near: parts("n"), nearMore: one("nm"), insideTotal: inside.length, nearTotal: nearShown.length,
+      });
+      setFit(old => old?.inside === next.inside && old.near === next.near ? old : next);
+    };
+    read();
+    let live = true;
+    const observer = new ResizeObserver(read);
+    observer.observe(box);
+    void document.fonts?.ready.then(() => { if (live) read(); });
+    return () => { live = false; observer.disconnect(); };
+  }, [key, mobile, visible]);
+  if (!source || !visible) return null;
+  const go = (id: string | undefined) => onChange(current => withSource(current, catalog, id));
+  const shown = inside.slice(0, fit?.inside ?? (root ? 8 : 6));
+  const nearVisible = nearShown.slice(0, fit?.near ?? 3);
+  const crumbs = trail.slice(0, -1).map(tag => <React.Fragment key={tag.id}>
+    <button type="button" className="lib-crumb" data-m="fixed" onClick={() => go(tag.id)}>{tag.name}</button>
+    <ChevronRight size={14} className="lib-crumb-sep" data-m="fixed" aria-hidden />
+  </React.Fragment>);
+  const current = !root && <TagChip tag={source} state="on" size="lg" count={counts?.[source.id]} title="Текущий раздел" />;
+  const insideLabel = <span className={`lib-trail-label ${root ? "first" : ""}`}>{root ? "Разделы" : "внутри"}</span>;
+  return <div className="lib-trail-box">
+    <nav ref={nav} className="lib-trail" aria-label="Раздел источника">
+      {crumbs}
+      {current}
+      {inside.length > 0 && insideLabel}
+      {shown.map(tag => <TagChip key={tag.id} tag={tag} state="off" size="lg" count={counts?.[tag.id]} onClick={() => go(tag.id)} enter />)}
+      {inside.length > shown.length && <>
+        <button ref={element => { more.anchorRef.current = element; }} type="button" className="ds-chip lg dashed" aria-expanded={more.open} onClick={more.toggle}>
+          ещё {inside.length - shown.length}
+        </button>
+        <Popover control={more} className="lib-more-pop" label="Все разделы">
+          <TagList tags={inside.slice(shown.length)} counts={counts} onPick={id => { more.hide(); go(id); }} />
+        </Popover>
+      </>}
+      {nearShown.length > 0 && <span className="lib-trail-label">рядом</span>}
+      {nearVisible.map(tag => <TagChip key={tag.id} tag={tag} state="off" size="lg" count={counts?.[tag.id]} onClick={() => go(tag.id)} enter />)}
+      {nearShown.length > nearVisible.length && <>
+        <button ref={element => { moreNear.anchorRef.current = element; }} type="button" className="ds-chip lg dashed" aria-expanded={moreNear.open} onClick={moreNear.toggle}>
+          ещё {nearShown.length - nearVisible.length}
+        </button>
+        <Popover control={moreNear} className="lib-more-pop" label="Соседние разделы">
+          <TagList tags={nearShown.slice(nearVisible.length)} counts={counts} onPick={id => { moreNear.hide(); go(id); }} placeholder="Найти соседний раздел" />
+        </Popover>
+      </>}
+    </nav>
+    {!mobile && <div className="lib-trail-measure" aria-hidden inert><div ref={measure} className="lib-trail">
+      {trail.slice(0, -1).map(tag => <React.Fragment key={tag.id}>
+        <span className="lib-crumb" data-m="fixed">{tag.name}</span>
+        <ChevronRight size={14} className="lib-crumb-sep" data-m="fixed" />
+      </React.Fragment>)}
+      {!root && <span data-m="fixed" className="lib-trail-measure-item"><TagChip tag={source} state="on" size="lg" count={counts?.[source.id]} /></span>}
+      <span data-m="il" className="lib-trail-measure-item">{insideLabel}</span>
+      {inside.slice(0, TRAIL_MEASURED).map(tag => <span key={tag.id} data-m="i" className="lib-trail-measure-item"><TagChip tag={tag} state="off" size="lg" count={counts?.[tag.id]} enter /></span>)}
+      <span data-m="im" className="ds-chip lg dashed">ещё {inside.length}</span>
+      <span data-m="nl" className="lib-trail-measure-item"><span className="lib-trail-label">рядом</span></span>
+      {nearShown.slice(0, TRAIL_MEASURED).map(tag => <span key={tag.id} data-m="n" className="lib-trail-measure-item"><TagChip tag={tag} state="off" size="lg" count={counts?.[tag.id]} enter /></span>)}
+      <span data-m="nm" className="ds-chip lg dashed">ещё {nearShown.length}</span>
+    </div></div>}
+  </div>;
 }
 
-function TagList({ tags, counts, onPick }: { tags: TagDto[]; counts: Counts; onPick: (id: string) => void }) {
+function TagList({ tags, counts, onPick, placeholder = "Найти раздел" }: { tags: TagDto[]; counts: Counts; onPick: (id: string) => void; placeholder?: string }) {
   const [query, setQuery] = useState("");
   const shown = tags.filter(tag => tag.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
   return <>
-    <div className="ds-pop-head"><label className="ds-search"><Search size={14} /><input autoFocus value={query} placeholder="Найти раздел" onChange={event => setQuery(event.target.value)} /></label></div>
+    <div className="ds-pop-head"><label className="ds-search"><Search size={14} /><input autoFocus value={query} placeholder={placeholder} onChange={event => setQuery(event.target.value)} /></label></div>
     <div className="ds-pop-body">
       {shown.map(tag => <button key={tag.id} type="button" className="ds-option" onClick={() => onPick(tag.id)}>
         <span className="ds-dot" style={{ background: tagColor(tag) }} />{tag.name}<span className="n">{counts?.[tag.id] ?? ""}</span>

@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowLeft, LoaderCircle, Pause, Play } from "lucide-react";
+import { ArrowLeft, ListRestart, LoaderCircle, Pause, Play, Shuffle } from "lucide-react";
 import { useLocation, useNavigate } from "react-router";
 import type { ItemDto } from "@hibiki/contracts";
 import { formatDuration } from "./api";
 import { ItemArtwork } from "./ItemArtwork";
-import { usePlayerCard, usePlayerCommands } from "./player";
+import { usePlayerCard, usePlayerCommands, usePlayerCurrentId } from "./player";
 import { soundUnavailableReason } from "./player-model";
 import { availableRows, currentSharedEntries, readOwnedRows, readPlaylistScope, readSharedRows, savedPlaylistPath, watchPlaylistEnd,
   type PlaylistScope, type PlaylistTarget } from "./playlist-library";
+import { readPlaylistShuffle, shuffledStart, shuffledStartIndex, usePlaylistShuffle } from "./playlist-shuffle";
 import { isClosedShare } from "./sharing-model";
 import { pollWhileVisible } from "./use-sharing-request";
 import { Button, ErrorMessage, useData } from "./WorkspaceUi";
@@ -47,10 +48,16 @@ export function usePlaylistLibrary() {
       window.scrollTo(0, 0);
       const entries = availableRows(next.initialRows);
       if (!entries.length) return;
+      const shuffle = readPlaylistShuffle(next.id);
       if (next.kind === "saved") {
-        await player.playShared(savedPlaylistPath(next.id), entries, 0, () => currentSharedEntries(next), { fromLibrary: true, isCurrent });
+        await player.playShared(savedPlaylistPath(next.id), entries, shuffledStartIndex(entries.length, shuffle), () => currentSharedEntries(next),
+          { fromLibrary: true, isCurrent, shuffle });
       } else {
-        await player.start(entries, 0, next.id, { fromLibrary: true, queueIds: next.order, isCurrent });
+        const first = shuffle
+          ? await shuffledStart(next.order, entries, async id => (await readOwnedRows([id], controller.signal))[0])
+          : { entries, index: 0 };
+        if (!isCurrent()) return;
+        await player.start(first.entries, first.index, next.id, { fromLibrary: true, queueIds: next.order, isCurrent, shuffle });
       }
     } catch (failure) {
       if (isCurrent()) setError((failure as Error).message);
@@ -73,14 +80,16 @@ function ScopeRow({item, index, playerId, playlistId, play}: {
 }) {
   const {active, playing} = usePlayerCard(playerId, playlistId);
   const unavailable = soundUnavailableReason(item);
-  return <li className="shared-track" aria-current={active || undefined}>
-    <button type="button" className="icon-button" disabled={!playing && !!unavailable} onClick={() => play(playing)} title={unavailable}
-      aria-label={`${playing ? "Приостановить" : "Воспроизвести"} ${item.title}`}>
-      {playing ? <Pause size={16} fill="currentColor" /> : <Play size={16} fill="currentColor" />}
-    </button>
-    <span className={`item-art art-${index % 6}`} aria-hidden="true">
+  const label = `${playing ? "Приостановить" : "Воспроизвести"} ${item.title}`;
+  return <li className="shared-track scope-track" aria-current={active || undefined}>
+    <span className="scope-track-index num" aria-hidden="true">{index + 1}</span>
+    <button type="button" className={`item-art entry-cover art-${index % 6}`} disabled={!playing && !!unavailable} onClick={() => play(playing)}
+      title={unavailable ?? label} aria-label={label}>
       <ItemArtwork source={item.sources.find(source => source.thumbnail)} kind={item.kind} />
-    </span>
+      {(playing || !unavailable) && <span className="entry-cover-control" aria-hidden="true">
+        {playing ? <Pause size={13} fill="currentColor" /> : <Play size={13} fill="currentColor" />}
+      </span>}
+    </button>
     <div className="share-link-target"><strong>{item.title}</strong>
       <span className="small muted">{item.kind === "video" ? "Видео" : "Аудио"} · {formatDuration(item.duration)}</span>
       {unavailable && <span className="small muted">{unavailable}</span>}
@@ -92,6 +101,7 @@ export function ScopedPlaylistPage({scope, clear, firstVisit}: {
   scope: PlaylistScope; clear: () => void; firstVisit?: React.RefObject<PlaylistScope | undefined>;
 }) {
   const player = usePlayerCommands();
+  const currentId = usePlayerCurrentId();
   const {overview} = useData();
   const saved = scope.kind === "saved";
   const [fresh] = useState(firstVisit?.current === scope);
@@ -110,6 +120,9 @@ export function ScopedPlaylistPage({scope, clear, firstVisit}: {
   const action = useRef(0);
   const verifying = useRef<AbortController | undefined>(undefined);
   const path = savedPlaylistPath(scope.id);
+  // A saved playlist plays without an own playlist id: find its queue by the current entry.
+  const playingHere = saved ? !!currentId && rows.some(item => item && player.sharedId(path, item.id) === currentId) : undefined;
+  const shuffle = usePlaylistShuffle(scope.id, playingHere);
 
   // Keep the original order, but never authorize playback using cached grants.
   const refreshShared = useCallback(async (forPlayback = false) => {
@@ -201,12 +214,12 @@ export function ScopedPlaylistPage({scope, clear, firstVisit}: {
       const entries = availableRows(live);
       const index = entries.findIndex(item => item.id === id);
       if (index >= 0 && !soundUnavailableReason(entries[index]!)) {
-        await player.playShared(path, entries, index, () => currentSharedEntries(scope), {fromLibrary: true, activate: true, isCurrent});
+        await player.playShared(path, entries, index, () => currentSharedEntries(scope), {fromLibrary: true, activate: true, isCurrent, shuffle: shuffle.shuffled});
       }
     } else {
       const entries = availableRows(rows);
       player.activateItem(entries, entries.findIndex(item => item.id === id), scope.id,
-        {fromLibrary: true, queueIds: scope.order, isCurrent});
+        {fromLibrary: true, queueIds: scope.order, isCurrent, shuffle: shuffle.shuffled});
     }
   }
   const noSound = rows.length === scope.order.length && rows.length > 0 && !rows.some(item => item && !soundUnavailableReason(item));
@@ -214,7 +227,9 @@ export function ScopedPlaylistPage({scope, clear, firstVisit}: {
     <div className="page-top"><span className="breadcrumb">Медиатека</span>
       <button type="button" className="text-button" onClick={clear}><ArrowLeft size={14} />Вся медиатека</button>
     </div>
-    <div className="title-row"><h1>{scope.title}</h1></div>
+    <div className="title-row"><h1>{scope.title}</h1>
+      {!closed && scope.order.length > 1 && <PlaylistShuffleButton {...shuffle} />}
+    </div>
     <ErrorMessage error={error} />
     {saved && error && <Button className="subtle" onClick={() => void refreshShared()}>Повторить</Button>}
     {saved && !closed && !rows.length && !!scope.order.length && !error && <div className="loading-inline" role="status"><LoaderCircle size={16} className="spin" />Проверяем доступ…</div>}
@@ -231,4 +246,13 @@ export function ScopedPlaylistPage({scope, clear, firstVisit}: {
       <Button className="subtle" busy={loading} onClick={() => void loadMore()}>Показать ещё</Button>
     </div>}
   </section>;
+}
+
+/** Shuffles the playback order of a playlist; pressed again, returns its own order. */
+export function PlaylistShuffleButton({shuffled, toggle}: {shuffled: boolean; toggle: () => void}) {
+  return <Button className={`subtle shuffle-toggle ${shuffled ? "on" : ""}`} aria-pressed={shuffled} onClick={toggle}
+    title={shuffled ? "Играть в порядке плейлиста" : "Играть плейлист в случайном порядке"}>
+    {shuffled ? <ListRestart size={16} /> : <Shuffle size={16} />}
+    {shuffled ? "Исходный порядок" : "Перемешать"}
+  </Button>;
 }

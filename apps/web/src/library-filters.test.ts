@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { TagDto } from "@hibiki/contracts";
 import { TagCatalog } from "./taxonomy";
 import { defaultLibrarySearch } from "./library-search";
-import { currentSource, facetOptions, setGroupMode, sourceChildren, sourceSiblings, sourceTrail, tagSetsFor, tagSuggestions, toggleTag, withSource } from "./library-filters";
+import { currentSource, facetOptions, fitTrail, wrappedLines, setGroupMode, sourceChildren, sourceSiblings, sourceTrail, tagSetsFor, tagSuggestions, toggleTag, withSource } from "./library-filters";
 import { searchBody } from "./library-pages";
 
 const tag = (id: string, name: string, group: TagDto["group"], parentIds: string[] = [], aliases: string[] = []): TagDto =>
@@ -86,5 +86,42 @@ describe("facets and suggestions", () => {
     expect(tagSuggestions(catalog, "c", {}, 3).length).toBe(0);
     expect(tagSuggestions(catalog, "ce", { celtic: 1 }).map(s => s.tag.id)).toEqual(["celtic"]);
     expect(tagSuggestions(catalog, "in", { bw: 2 }).map(s => s.tag.id)).toEqual(["bw"]);
+  });
+});
+
+describe("source trail fitting", () => {
+  const base = { gap: 6, fixed: [60, 14, 120], insideLabel: 40, insideMore: 60, nearLabel: 40, nearMore: 60 };
+  const chips = (n: number, w = 100) => Array.from({ length: n }, () => w);
+  it("wraps like flex: an item that does not fit starts the next line", () => {
+    expect(wrappedLines([100, 100, 100], 312, 6)).toBe(1);
+    expect(wrappedLines([100, 100, 100], 311, 6)).toBe(2);
+    expect(wrappedLines([500], 300, 6)).toBe(1);
+    expect(wrappedLines([], 300, 6)).toBe(0);
+  });
+  it("shows everything when it fits", () => {
+    expect(fitTrail({ ...base, width: 3800, inside: chips(10), near: chips(5) })).toEqual({ inside: 10, near: 5 });
+  });
+  it("fills two lines of a wide screen and keeps both groups, about 2:1", () => {
+    const wide = fitTrail({ ...base, width: 3000, inside: chips(80), near: chips(80) });
+    const narrow = fitTrail({ ...base, width: 1200, inside: chips(80), near: chips(80) });
+    expect(wide.inside + wide.near).toBeGreaterThan(narrow.inside + narrow.near * 1);
+    expect(wide.inside + wide.near).toBeGreaterThanOrEqual(50);
+    expect(wide.near).toBeGreaterThanOrEqual(1);
+    expect(Math.abs(wide.inside - 2 * wide.near)).toBeLessThanOrEqual(3);
+    const lines = (r: { inside: number; near: number }, width: number) => wrappedLines([
+      ...base.fixed, base.insideLabel, ...chips(r.inside), base.insideMore, base.nearLabel, ...chips(r.near), base.nearMore,
+    ], width, 6);
+    expect(lines(wide, 3000)).toBe(2);
+    expect(lines(narrow, 1200)).toBe(2);
+  });
+  it("gives the leftover room to the other group", () => {
+    expect(fitTrail({ ...base, width: 1400, inside: chips(2), near: chips(40) }).near).toBeGreaterThan(10);
+    expect(fitTrail({ ...base, width: 1400, inside: chips(40), near: chips(1) }).inside).toBeGreaterThan(15);
+  });
+  it("keeps at least one chip of each group on a tight row", () => {
+    expect(fitTrail({ ...base, width: 200, inside: chips(5, 180), near: chips(5, 180) })).toEqual({ inside: 1, near: 1 });
+  });
+  it("counts the «ещё» button for lists longer than measured", () => {
+    expect(fitTrail({ ...base, width: 3800, inside: chips(3), near: [], insideTotal: 300 })).toEqual({ inside: 3, near: 0 });
   });
 });

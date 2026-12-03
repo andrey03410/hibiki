@@ -17,6 +17,7 @@ import {
   startPlaybackQueue,
   queuePlaylistInput,
   togglePlaybackShuffle,
+  restoreQueueOrder,
   addToPlaybackQueue,
   playbackSourceForAttempt,
   playbackTransport,
@@ -441,8 +442,34 @@ describe("browser playback model", () => {
       queuePlaylistIds: { audio: "playlist" },
     });
     expect(togglePlaybackShuffle(restored)).toMatchObject({
-      shuffle: false, queue: ["video", "audio", "lost"], queueIndex: 1, position: 21,
+      shuffle: false, queue: ["audio", "lost", "video"], queueIndex: 0, position: 21,
     });
+  });
+  it("returns to the original order when shuffle is turned off", () => {
+    const base = { ...restorePlayback({}, []), queue: ["a", "b", "c", "d", "e", "f"], queueIndex: 2, position: 17 };
+    const on = togglePlaybackShuffle(base);
+    expect(on).toMatchObject({ shuffle: true, originalQueue: ["a", "b", "c", "d", "e", "f"], queueIndex: 2, position: 17 });
+    expect(on.queue.slice(0, 3)).toEqual(["a", "b", "c"]);
+    // The listener moves on inside the shuffled queue, then restores the order.
+    const later = { ...on, queueIndex: 4 };
+    const playing = later.queue[4]!;
+    const off = togglePlaybackShuffle(later);
+    expect(off.queue).toEqual(["a", "b", "c", "d", "e", "f"]);
+    expect(off.queue[off.queueIndex]).toBe(playing);
+    expect(off).toMatchObject({ shuffle: false, originalQueue: undefined, position: 17 });
+  });
+  it("keeps entries added or removed while shuffled around the current one", () => {
+    expect(restoreQueueOrder(["c", "x", "e", "y", "a"], 2, ["a", "b", "c", "d", "e"])).toEqual({
+      queue: ["a", "c", "x", "e", "y"], queueIndex: 3,
+    });
+    expect(restoreQueueOrder(["z", "b", "a"], 0, ["a", "b"])).toEqual({ queue: ["z", "a", "b"], queueIndex: 0 });
+    expect(restoreQueueOrder(["b", "a"], 1, undefined)).toEqual({ queue: ["b", "a"], queueIndex: 1 });
+  });
+  it("starts a shuffled queue with its unshuffled order kept for restore", () => {
+    const started = startPlaybackQueue([audio, video, lost], 1, true, "playlist");
+    expect(started.queue[0]).toBe("video");
+    expect(started.originalQueue).toEqual(["audio", "video", "lost"]);
+    expect(startPlaybackQueue([audio, video], 0, false).originalQueue).toBeUndefined();
   });
   it("saves the complete visible order as a new manual playlist", () => {
     const queue = ["past", "playing", "unavailable", "next"];

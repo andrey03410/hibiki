@@ -296,8 +296,10 @@ export function startPlaybackQueue(
   index: number,
   shuffled: boolean,
   playlistId?: string,
-): QueueOrder & Pick<PlaybackSettings, "position" | "queuePlaylistIds"> {
+): QueueOrder & Pick<PlaybackSettings, "position" | "queuePlaylistIds" | "originalQueue"> {
   let order = normalizeQueue(items.map((item) => item.id), index);
+  // A new queue never inherits the restore order of the previous one.
+  const originalQueue = shuffled && order.queue.length ? order.queue : undefined;
   if (shuffled && order.queue.length) {
     const selected = order.queue[order.queueIndex]!;
     order = shuffleUpcoming({
@@ -307,6 +309,7 @@ export function startPlaybackQueue(
   }
   return {
     ...order,
+    originalQueue,
     position: 0,
     queuePlaylistIds: playlistId
       ? Object.fromEntries(order.queue.map((id) => [id, playlistId]))
@@ -328,9 +331,32 @@ export function addToPlaybackQueue(
   return { ...state, queue: order.queue, queueIndex: order.queueIndex, queuePlaylistIds };
 }
 
+/**
+ * Rebuilds the order a shuffled queue started from. The current entry keeps
+ * playing at its original place; entries queued while shuffled stay before or
+ * after it, and removed entries are not restored.
+ */
+export function restoreQueueOrder(queue: string[], queueIndex: number, original: string[] | undefined): QueueOrder {
+  if (!original?.length) return { queue, queueIndex };
+  const known = new Set(original);
+  const present = new Set(queue);
+  const current = queue[queueIndex];
+  const base = [...new Set(original)].filter(id => present.has(id));
+  const past = queue.slice(0, Math.max(0, queueIndex)).filter(id => !known.has(id));
+  const upcoming = queue.slice(queueIndex + 1).filter(id => !known.has(id));
+  if (current === undefined) return { queue: [...base, ...past, ...upcoming], queueIndex: 0 };
+  const at = base.indexOf(current);
+  const restored = at < 0
+    ? [...past, current, ...upcoming, ...base]
+    : [...base.slice(0, at), ...past, current, ...upcoming, ...base.slice(at + 1)];
+  return { queue: restored, queueIndex: restored.indexOf(current) };
+}
+
 export function togglePlaybackShuffle(state: PlaybackSettings): PlaybackSettings {
-  const order = state.shuffle ? state : shuffleUpcoming(state);
-  return { ...state, ...order, shuffle: !state.shuffle };
+  if (state.shuffle) {
+    return { ...state, ...restoreQueueOrder(state.queue, state.queueIndex, state.originalQueue), originalQueue: undefined, shuffle: false };
+  }
+  return { ...state, ...shuffleUpcoming(state), originalQueue: state.queue, shuffle: true };
 }
 
 export function queuePlaylistInput(
@@ -702,12 +728,14 @@ export class PlaybackCache {
 
 export type PlayerCardState = { active: boolean; playing: boolean; waitingForVideo: boolean; loadingLabel: string; mode: PlaybackMode };
 const inactiveCard: PlayerCardState = {active: false, playing: false, waitingForVideo: false, loadingLabel: "", mode: "original"};
+export type PlaylistShuffleState = "idle" | "ordered" | "shuffled";
 export class PlayerCards {
   private listeners = new Set<() => void>();
   private id?: string;
   private playlistId?: string;
   private card = inactiveCard;
   private editable = true;
+  private shuffled = false;
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
@@ -715,9 +743,14 @@ export class PlayerCards {
   read = (id: string, playlistId?: string) =>
     this.id === id && (!playlistId || playlistId === this.playlistId) ? this.card : inactiveCard;
   hasCurrent = () => !!this.id;
+  currentId = () => this.id;
   queueEditable = () => this.editable;
-  update(id: string | undefined, card: PlayerCardState, editable: boolean, playlistId?: string) {
+  /** Whether the playing queue came from this playlist, and its shuffle state. */
+  playlistShuffle = (playlistId: string | null): PlaylistShuffleState =>
+    !this.id || (playlistId !== null && this.playlistId !== playlistId) ? "idle" : this.shuffled ? "shuffled" : "ordered";
+  update(id: string | undefined, card: PlayerCardState, editable: boolean, playlistId?: string, shuffled = false) {
     this.playlistId = playlistId;
+    this.shuffled = shuffled;
     this.id = id;
     if (this.card.active !== card.active || this.card.playing !== card.playing || this.card.mode !== card.mode ||
         this.card.waitingForVideo !== card.waitingForVideo || this.card.loadingLabel !== card.loadingLabel) this.card = card;
