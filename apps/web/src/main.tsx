@@ -82,8 +82,9 @@ import { fromNestedLayer, useLongPress } from "./design/long-press";
 import { qualityRows, qualityTitle } from "./quality";
 import { useCoverTint } from "./design/ambient";
 import { PlaylistCard, PlaylistCover } from "./PlaylistCard";
-import { ScopedPlaylistPage, usePlaylistLibrary } from "./PlaylistLibrary";
-import type { PlaylistTarget } from "./playlist-library";
+import { PlaylistShuffleButton, ScopedPlaylistPage, usePlaylistLibrary } from "./PlaylistLibrary";
+import { shuffledStart, usePlaylistShuffle } from "./playlist-shuffle";
+import { readOwnedRows, type PlaylistTarget } from "./playlist-library";
 import { PlaylistDetails } from "./playlist-detail";
 import { ruleDescription } from "./playlist-rules";
 import { LibraryPages, LibraryCardReader, fetchItems, searchBody, validateOverview } from "./library-pages";
@@ -345,6 +346,11 @@ function Workspace({
   const request = useRef(0);
   const overviewToken = useRef("");
   const location = useLocation();
+  const playlistNav = useRef<HTMLElement>(null);
+  // The sidebar list scrolls: keep the open playlist in view.
+  useEffect(() => {
+    playlistNav.current?.querySelector<HTMLElement>("a.active")?.scrollIntoView({ block: "nearest" });
+  }, [location.pathname, overview.playlists.length]);
   const notes = useNotesController();
   const librarySearch = useLibrarySearch(user.id);
   const playlistLibrary = usePlaylistLibrary();
@@ -530,8 +536,8 @@ function Workspace({
                 <Plus size={15} />
               </button>
             </div>
-            <nav className="playlist-nav" aria-label="Плейлисты">
-              {overview.playlists.slice(0, 14).map((p) => (
+            <nav ref={playlistNav} className="playlist-nav" aria-label="Плейлисты">
+              {overview.playlists.map((p) => (
                 <NavLink key={p.id} to={`/playlists/${p.id}`} title={p.title}>
                   <span className="playlist-thumb">
                     <ArtworkImage urls={p.coverUrls ?? []} fallback={<GenerativeCover seed={p.title} />} />
@@ -913,6 +919,8 @@ type ItemTableProps = {
   onPerformance?:(value:PerformanceFilter) => void;
   reorder?: (id: string, direction: number) => void;
   playlistId?: string;
+  /** Playback order of playlist rows: shuffled starts keep the clicked row first. */
+  shuffle?: boolean;
   view?: LibraryView;
 };
 type EditTarget = {id: string; focusSource?: boolean; item?: ItemDto};
@@ -928,6 +936,7 @@ function ItemTable({
   selectedTags, showMissing, onPerformance,
   reorder,
   playlistId,
+  shuffle,
   view,
 }: ItemTableProps) {
   const player = usePlayerCommands(),
@@ -963,7 +972,7 @@ function ItemTable({
   const selectedIds = new Set(selected);
   function activate(item: ItemDto, index: number) {
     if (onActivate) onActivate(item);
-    else player.activateItem(items, index, playlistId, { fromLibrary: inLibrary || !!playlistId, queueIds: playlistOrder });
+    else player.activateItem(items, index, playlistId, { fromLibrary: inLibrary || !!playlistId, queueIds: playlistOrder, shuffle });
   }
   function select(id: string, checked: boolean) {
     if (selected) onSelected?.(checked ? [...selected, id] : selected.filter(other => other !== id));
@@ -1139,15 +1148,15 @@ const ItemRow = React.memo(function ItemRow({ item, index, catalog, checked, sel
   const coverLabel = `${playLabel} ${item.title}`;
   const activate = () => activateItem(item, index);
   const artwork = <ItemArtwork source={artworkSource} kind={item.kind} />;
-  const cover = inLibrary ? (
+  const cover = inLibrary || playlistId ? (
     <button type="button" className={`item-art entry-cover art-${index % 6}`}
-      aria-label={video ? `${coverLabel} · обложка` : coverLabel} title={available ? coverLabel : "Нет рабочего источника"}
+      aria-label={video ? `${coverLabel} · обложка` : coverLabel} title={playlistSoundError ?? (available ? coverLabel : "Нет рабочего источника")}
       onPointerEnter={e => { if (e.pointerType === "mouse") warmCover(item); }}
       onPointerLeave={e => { if (!e.currentTarget.matches(":focus-visible")) warmCover(); }}
       onFocus={() => warmCover(item)} onBlur={() => warmCover()}
-      disabled={!available} onClick={activate}>
+      disabled={!available || (!playing && !!playlistSoundError)} onClick={activate}>
       {artwork}
-      {available && (
+      {available && (playing || !playlistSoundError) && (
         <span className="entry-cover-control" aria-hidden="true">
           {itemLoading ? <span className="cover-loading" /> : playing ? <Pause size={13} fill="currentColor" /> : <Play size={13} fill="currentColor" />}
         </span>
@@ -1286,12 +1295,7 @@ const ItemRow = React.memo(function ItemRow({ item, index, catalog, checked, sel
   return (
     <article className={`collection-entry ${active ? "current" : ""} ${available ? "" : "unavailable"} ${playing ? "playing" : ""}`}
       key={item.id} aria-current={active || undefined} {...longPress} onClickCapture={selectable ? rowClickCapture : undefined}>
-      <div className="entry-select">{inLibrary ? selection : (
-        <button className="icon-button playlist-track-play" type="button" disabled={!available || !!playlistSoundError} onClick={activate}
-          aria-label={coverLabel} title={playlistSoundError ?? coverLabel}>
-          {playing ? <Pause size={15} /> : <Play size={15} />}
-        </button>
-      )}</div>
+      <div className="entry-select">{inLibrary ? selection : playlistId && <span className="entry-index num" aria-hidden="true">{index + 1}</span>}</div>
       {cover}
       <div className="entry-main">
         <div className="item-name-actions">{itemTitle}{video && <Video size={13} className="entry-kind" aria-label="Видео" />}</div>
@@ -1686,6 +1690,7 @@ function PlaylistPage({ id, onBrowseTag }: { id: string; onBrowseTag: (id: strin
     [loadingMore, setLoadingMore] = useState(false),
     [moreError, setMoreError] = useState("");
   const actionsMenu = usePopover("end");
+  const shuffle = usePlaylistShuffle(id);
   const visibleRows = useRef(24);
   const sentinel = useRef<HTMLDivElement>(null);
   const moreRequest = useRef<AbortController | null>(null);
@@ -1806,6 +1811,18 @@ function PlaylistPage({ id, onBrowseTag }: { id: string; onBrowseTag: (id: strin
     </>;
   }
   const automatic = playlist.definition.rule.type !== "items";
+  // A shuffled start opens at a random entry of the whole playlist, not of the loaded rows.
+  async function playAll(mode?: "audio") {
+    if (!resolved) return;
+    try {
+      const { entries, index } = shuffle.shuffled
+        ? await shuffledStart(resolved.ids, resolved.items, async id => (await readOwnedRows([id]))[0])
+        : { entries: resolved.items, index: 0 };
+      await player.start(entries, index, playlist!.id, { mode, queueIds: resolved.ids, shuffle: shuffle.shuffled });
+    } catch (e) {
+      notify((e as Error).message, true);
+    }
+  }
   async function reorder(itemId: string, direction: number) {
     if (!resolved) return;
     const order = [...resolved.ids],
@@ -1860,7 +1877,7 @@ function PlaylistPage({ id, onBrowseTag }: { id: string; onBrowseTag: (id: strin
             <Button
               className="primary"
               disabled={!resolved?.items.length}
-              onClick={() => resolved && player.start(resolved.items, 0, playlist.id, { queueIds: resolved.ids })}
+              onClick={() => void playAll()}
             >
               <Play size={16} fill="currentColor" />
               Воспроизвести
@@ -1868,11 +1885,12 @@ function PlaylistPage({ id, onBrowseTag }: { id: string; onBrowseTag: (id: strin
             <Button
               className="subtle"
               disabled={!resolved?.items.length}
-              onClick={() => resolved && player.start(resolved.items, 0, playlist.id, { mode: "audio", queueIds: resolved.ids })}
+              onClick={() => void playAll("audio")}
             >
               <Headphones size={16} />
               Слушать
             </Button>
+            {(resolved?.total ?? 0) > 1 && <PlaylistShuffleButton {...shuffle} />}
             <Button className="subtle" onClick={() => setEdit(true)}>
               <Pencil size={16} />
               {playlist.youtubeLinked ? "Название и описание" : automatic ? "Изменить правила" : "Изменить плейлист"}
@@ -1951,6 +1969,7 @@ function PlaylistPage({ id, onBrowseTag }: { id: string; onBrowseTag: (id: strin
             reasons={resolved.reasons}
             reorder={playlist.youtubeLinked ? undefined : reorder}
             playlistId={playlist.id}
+            shuffle={shuffle.shuffled}
             onTag={onBrowseTag}
           />
           {hasMore && <div ref={sentinel}>
