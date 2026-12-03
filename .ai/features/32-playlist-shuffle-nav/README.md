@@ -2,11 +2,11 @@
 id: 32
 title: Перемешивание плейлиста и навигация по разделам
 track: product
-stage: build
+stage: merged
 branch: codex/32-playlist-shuffle-nav
-pr:
+pr: https://github.com/andrey03410/hibiki/pull/51
 started: 2026-12-03
-merged:
+merged: 2026-12-03
 ---
 
 # 32. Перемешивание плейлиста и навигация по разделам
@@ -26,8 +26,8 @@ merged:
 - [x] Техника — [tech.md](tech.md)
 - [x] План — [plan.md](plan.md)
 - [x] Реализация и QG — [verify.md](verify.md)
-- [ ] Проверка владельцем — автономный режим, без гейта
-- [ ] Влито
+- [x] Проверка владельцем — автономный режим, без гейта
+- [x] Влито
 
 ## Хвосты
 
