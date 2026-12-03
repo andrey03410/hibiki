@@ -36,12 +36,15 @@
 - **Решение:** `StartOptions.shuffle?: boolean` перекрывает правило
   `!fromLibrary && live.shuffle`. Команда `setShuffle(on)` в `PlayerCommands`.
   `PlayerCards` хранит `shuffle` текущей очереди; хук `usePlaylistShuffle(id)`
-  возвращает `{ playing: бoolean, shuffle: boolean }` — играет ли этот плейлист и его
+  возвращает `{ playing: boolean, shuffle: boolean }` — играет ли этот плейлист и его
   состояние. Выбор для неиграющего плейлиста — `localStorage`
   `hibiki.playlistShuffle` (id → true), чтение/запись в `try/catch`
   (`playlist-shuffle.ts`). Общий компонент `PlaylistShuffleButton`.
-- «Воспроизвести»/«Слушать» вперемешку: случайный индекс среди загруженных строк;
-  `startPlaybackQueue` ставит выбранную запись первой и перемешивает остальные.
+- «Воспроизвести»/«Слушать» вперемешку: `shuffledStart` берёт случайную запись из всего
+  порядка плейлиста (строку вне загруженных дочитывает `readOwnedRows`);
+  `startPlaybackQueue` ставит её первой и перемешивает остальные.
+- Перемешивание остаётся состоянием очереди плеера: запуск плейлиста ставит его по выбору
+  плейлиста, следующий не-библиотечный запуск наследует, как после кнопки плеера.
 - Запуск с карточки каталога (`usePlaylistLibrary.launch`) передаёт сохранённый выбор.
 
 ### T03. Обложка записи плейлиста
@@ -60,6 +63,13 @@
   (`visibility: hidden`, тот же шрифт), ширина контейнера — `ResizeObserver`.
   Измеряются не более 80 чипов каждой группы (на 4K в две строки помещается меньше).
   На телефоне (`useMobileLayout`) — прежние 6/3 и прокрутка.
+
+### T05. Список плейлистов в меню
+
+- **Решение:** `main.tsx` больше не режет `overview.playlists.slice(0, 14)`;
+  `.ds-side .playlist-nav` уже `flex: 1; min-height: 0; overflow-y: auto` — добавлены
+  `overscroll-behavior: contain` и тонкая полоса. После перехода активная ссылка
+  `scrollIntoView({ block: "nearest" })`.
 
 ## Мобильная раскладка
 
