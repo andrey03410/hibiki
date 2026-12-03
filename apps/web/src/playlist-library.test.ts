@@ -6,8 +6,10 @@ import { ScopedPlaylistPage } from "./PlaylistLibrary";
 import { readPlaylistScope, readOwnedRows, watchPlaylistEnd, type PlaylistScope } from "./playlist-library";
 
 vi.mock("./player", () => ({
-  usePlayerCommands: () => ({sharedId: () => undefined}),
+  usePlayerCommands: () => ({sharedId: () => undefined, setShuffle: () => true}),
   usePlayerCard: () => ({active: false, playing: false}),
+  usePlayerCurrentId: () => undefined,
+  usePlaylistShuffleState: () => "idle",
 }));
 afterEach(() => vi.unstubAllGlobals());
 

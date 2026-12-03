@@ -100,6 +100,19 @@
 .playlist-meta { color: var(--text-3); font-size: 13px; }
 .playlist-actions .button.primary { background: var(--text); color: var(--ink); }
 .playlist-actions .button.primary:hover:not(:disabled) { background: #fff; }
+/* the actions row wraps instead of pushing «⋯» off a narrow desktop */
+.playlist-actions { flex-wrap: wrap; row-gap: 8px; }
+.playlist-detail-hero > div { min-width: 0; }
+/* shuffle switch: the pressed state is the shuffled playback order */
+.button.shuffle-toggle.on { background: color-mix(in oklab, var(--accent) 16%, transparent); color: var(--text); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent) 45%, transparent); }
+.button.shuffle-toggle.on > svg { color: var(--accent); }
+.button.shuffle-toggle.on:hover:not(:disabled) { background: color-mix(in oklab, var(--accent) 24%, transparent); }
+/* launched playlist rows: number · cover (play) · title */
+.scope-track > .scope-track-index { justify-self: center; color: var(--text-4); font-size: 12px; }
+.scope-track > .entry-cover { position: relative; padding: 0; border: 0; cursor: pointer; overflow: hidden; }
+.scope-track > .entry-cover:disabled { cursor: default; }
+.sharing-page .title-row:has(.shuffle-toggle) { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.sharing-page .title-row > .shuffle-toggle { margin-top: 0; flex: none; }
 .playlist-card .cover, .playlist-grid .cover { border-radius: 16px; }
 
 /* ---------- tags directory ---------- */

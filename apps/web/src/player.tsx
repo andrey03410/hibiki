@@ -119,17 +119,31 @@ type StartOptions = {
   queueIds?: string[];
   isCurrent?: () => boolean;
   openPlayer?: boolean;
+  /** Overrides the default: library starts play in order, others keep the player setting. */
+  shuffle?: boolean;
 };
-type SharedStartOptions = Pick<StartOptions, "mode" | "isCurrent" | "openPlayer" | "fromLibrary"> & { activate?: boolean };
+type SharedStartOptions = Pick<StartOptions, "mode" | "isCurrent" | "openPlayer" | "fromLibrary" | "shuffle"> & { activate?: boolean };
 const PlayerContext = createContext<Controller | null>(null);
 export const usePlayer = () => useContext(PlayerContext)!;
-type PlayerCommands = Pick<Controller, "start" | "activateItem" | "playShared" | "sharedId" | "warmCover" | "toggle" | "watchCurrent" | "enqueue" | "playNext">;
+type PlayerCommands = Pick<Controller, "start" | "activateItem" | "playShared" | "sharedId" | "warmCover" | "toggle" | "watchCurrent" | "enqueue" | "playNext"> & {
+  /** Returns false when the queue cannot change now (the library order is still loading). */
+  setShuffle: (on: boolean) => boolean;
+};
 const CommandsContext = createContext<PlayerCommands | null>(null);
 const CardsContext = createContext<PlayerCards | null>(null);
 export const usePlayerCommands = () => useContext(CommandsContext)!;
 export function usePlayerCard(id: string, playlistId?: string) {
   const store = useContext(CardsContext)!;
   return useSyncExternalStore(store.subscribe, () => store.read(id, playlistId));
+}
+/** `null` reads the shuffle state of whatever queue is playing. */
+export function usePlaylistShuffleState(playlistId: string | null) {
+  const store = useContext(CardsContext)!;
+  return useSyncExternalStore(store.subscribe, () => store.playlistShuffle(playlistId));
+}
+export function usePlayerCurrentId() {
+  const store = useContext(CardsContext)!;
+  return useSyncExternalStore(store.subscribe, store.currentId);
 }
 export function useHasPlayer() {
   const store = useContext(CardsContext)!;
@@ -933,7 +947,7 @@ export function PlayerProvider({
     }
     const { fromLibrary = false, loadQueueIds, queueIds } = options;
     const mode = fromLibrary ? "audio" : options.mode ?? "original";
-    const shuffle = !fromLibrary && live.current.shuffle;
+    const shuffle = options.shuffle ?? (!fromLibrary && live.current.shuffle);
     if (queueIds && !queueIds.includes(selected.id)) {
       setError("Этой записи больше нет в плейлисте.");
       return;
@@ -1473,7 +1487,7 @@ export function PlayerProvider({
     setRemoval(undefined);
     setShowSavePlaylist(false);
     queueOrigin.current = undefined;
-    patch({ queue: [], queueIndex: 0, position: 0, queuePlaylistIds: {} });
+    patch({ queue: [], queueIndex: 0, position: 0, queuePlaylistIds: {}, originalQueue: undefined });
   }
 
   useLayoutEffect(() => {
@@ -1683,6 +1697,12 @@ export function PlayerProvider({
   function shuffleToggle() {
     if (libraryOrder.tail) return;
     patch(togglePlaybackShuffle(live.current));
+  }
+  function setShuffle(on: boolean) {
+    if (live.current.shuffle === on) return true;
+    if (libraryOrder.tail) return false;
+    shuffleToggle();
+    return true;
   }
   const fullscreen = nativeFullscreen || viewportFullscreen;
   useLayoutEffect(() => () => videoClick.cancel(), [sourceKey, onPlayerScreen, videoClick]);
@@ -2249,8 +2269,8 @@ export function PlayerProvider({
   ) : null;
   // Media time updates are frequent. Library rows subscribe only to changes
   // that affect their buttons and cover, while commands use the latest state.
-  const commands = useRef({start, warmCover, activateItem, playShared, toggle, watchCurrent, addToQueue});
-  useLayoutEffect(() => {commands.current = {start, warmCover, activateItem, playShared, toggle, watchCurrent, addToQueue};});
+  const commands = useRef({start, warmCover, activateItem, playShared, toggle, watchCurrent, addToQueue, setShuffle});
+  useLayoutEffect(() => {commands.current = {start, warmCover, activateItem, playShared, toggle, watchCurrent, addToQueue, setShuffle};});
   const stableCommands = useMemo<PlayerCommands>(() => ({
     warmCover: (item) => commands.current.warmCover(item),
     start: (...args) => commands.current.start(...args),
@@ -2261,13 +2281,14 @@ export function PlayerProvider({
     watchCurrent: () => commands.current.watchCurrent(),
     enqueue: (item, playlistId) => commands.current.addToQueue(item, "last", playlistId),
     playNext: (item, playlistId) => commands.current.addToQueue(item, "next", playlistId),
+    setShuffle: (on) => commands.current.setShuffle(on),
   }), [catalog]);
   const activePlaylistId = queueOrigin.current;
   const controller = useMemo<Controller>(() => ({ ...stableCommands, current, playing, waitingForVideo, loadingLabel, mode: settings.mode, queueEditable }),
     [stableCommands, current, playing, waitingForVideo, loadingLabel, settings.mode, queueEditable]);
   useLayoutEffect(() => {
-    cards.update(current?.id, {active: !!current, playing, waitingForVideo, loadingLabel, mode: settings.mode}, queueEditable, activePlaylistId);
-  }, [cards, current?.id, playing, waitingForVideo, loadingLabel, settings.mode, queueEditable, activePlaylistId]);
+    cards.update(current?.id, {active: !!current, playing, waitingForVideo, loadingLabel, mode: settings.mode}, queueEditable, activePlaylistId, settings.shuffle);
+  }, [cards, current?.id, playing, waitingForVideo, loadingLabel, settings.mode, queueEditable, activePlaylistId, settings.shuffle]);
   return (
     <CardsContext.Provider value={cards}><CommandsContext.Provider value={stableCommands}><PlayerContext.Provider value={controller}>
       {children(player, miniPlayer)}
