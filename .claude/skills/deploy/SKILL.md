@@ -5,6 +5,8 @@ description: Используй, когда нужно выложить hibiki �
 
 # Деплой hibiki
 
+Перед выпуском из корня репозитория получи адрес VPS командой `host=$(gh variable get DEPLOY_HOST)`. Для SSH используй `root@${host}`, для проверки сайта — `https://${host}:8443/`.
+
 Релиз определяется коммитом `main`, фактически запущенным на VPS. Workflow `production.yml` проверяет контейнер и публикует его в GHCR по полному SHA.
 
 1. Сверь SHA с задачей `/feature` и проверь состояние workflow. Если `AUTO_DEPLOY` выключен, запусти `gh workflow run production.yml --ref main` и сверь SHA в запущенном `Production`.
