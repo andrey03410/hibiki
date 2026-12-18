@@ -1598,6 +1598,15 @@ input[type="checkbox"]:checked:after {
 .token-list > p {
   padding: 15px 0;
 }
+.device-list > div > div {
+  min-width: 0;
+}
+.device-list strong {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .create-token-form {
   display: flex;
   gap: 10px;

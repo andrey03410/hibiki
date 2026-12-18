@@ -14,7 +14,8 @@ export function isClosedShare(error: unknown) {
 
 export function kanameLoginHref(path: string) {
   const base = "/api/auth/kaname/login";
-  return path === "/admin" || path === "/settings" || /^\/share\/[A-Za-z0-9_-]{43}$/.test(path)
+  return path === "/admin" || path === "/settings" || /^\/share\/[A-Za-z0-9_-]{43}$/.test(path) ||
+    /^\/api\/auth\/device\/[A-Za-z0-9_-]{43}$/.test(path)
     ? `${base}?next=${encodeURIComponent(path)}` : base;
 }
 
