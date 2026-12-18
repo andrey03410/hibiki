@@ -137,7 +137,7 @@ export function registerDeviceAuth(app: FastifyInstance, db: Db, auth: AuthServi
     }
     // Consent: a link opened in a signed-in browser never hands a code out on its own.
     return page(reply, 200, "Войти в Ougi?", [
-      `Приложение «${login.name}» получит доступ к медиатеке ${request.user!.login}: прослушивание и скачивание на устройство.`,
+      `Приложение «${login.name}» получит доступ к медиатеке ${request.user!.login}, как сайт: прослушивание, скачивание на устройство, правка записей и плейлистов.`,
       "Разрешайте, только если сами начали вход в приложении. Отключить устройство можно в настройках Hibiki → «Устройства».",
     ], { href: `/api/auth/device/${id}`, label: "Разрешить", post: true });
   });
