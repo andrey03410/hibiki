@@ -1,3 +1,4 @@
+import { personalOwner } from "./request-access";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { Db } from "./db";
@@ -38,23 +39,16 @@ export async function setNote(db: Db, ownerId: string, target: NoteTarget, text:
 }
 const favoriteInput = z.object({ favorite: z.boolean() }).strict();
 
-export function browserOwner(request: FastifyRequest, reply: FastifyReply) {
-  reply.header("Cache-Control", "private, no-store");
-  invariant(!request.headers.authorization, 403, "browser_session_required", "Войдите в Hibiki через браузер");
-  invariant(request.user && request.cookies.hibiki_session, 401, "unauthorized", "Войдите в Hibiki");
-  return request.user.id;
-}
-
 export function registerNotes(app: FastifyInstance, db: Db) {
-  app.get("/api/notes", async (request, reply) => listNotes(db, browserOwner(request, reply)));
+  app.get("/api/notes", async (request, reply) => listNotes(db, personalOwner(request, reply)));
 
   app.put("/api/notes/:type/:id", async (request, reply) => {
-    const ownerId = browserOwner(request, reply);
+    const ownerId = personalOwner(request, reply);
     return setNote(db, ownerId, noteTarget.parse(request.params), noteInput.parse(request.body).text);
   });
 
   app.patch("/api/items/:id/favorite", async (request, reply) => {
-    const ownerId = browserOwner(request, reply);
+    const ownerId = personalOwner(request, reply);
     const target = z.object({ id }).parse(request.params);
     const { favorite } = favoriteInput.parse(request.body);
     const result = await db.item.updateMany({ where: { id: target.id, ownerId }, data: { favorite } });

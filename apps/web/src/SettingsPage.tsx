@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router";
-import { Plus, Check, KeyRound, Copy, FolderOpen, HardDrive, Youtube, History, Link2, UserRound, Bot } from "lucide-react";
+import { Plus, Check, KeyRound, Copy, FolderOpen, HardDrive, Youtube, History, Link2, UserRound, Bot, Smartphone } from "lucide-react";
 import type { UserDto } from "@hibiki/contracts";
 import { api } from "./api";
 import { Button, ErrorMessage, Modal, useData } from "./WorkspaceUi";
@@ -13,13 +13,15 @@ import TransferSettings from "./TransferSettings";
 
 export default function SettingsPage({ user, kaname }: { user: UserDto; kaname: boolean }) {
   const { overview, notify } = useData(),
-    [tokens, setTokens] = useState<
-      { id: string; name: string; createdAt: string }[]
+    [allTokens, setTokens] = useState<
+      { id: string; name: string; kind: "agent" | "device"; createdAt: string; lastUsedAt: string | null }[]
     >([]),
     [name, setName] = useState(""),
     [newToken, setNewToken] = useState(""),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
+  const tokens = allTokens.filter(token => token.kind !== "device"),
+    devices = allTokens.filter(token => token.kind === "device");
   const [params, setParams] = useSearchParams();
   const sections: { id: string; label: string; icon: ReactNode }[] = [
     { id: "storage", label: "Хранилище", icon: <HardDrive size={16} /> },
@@ -27,6 +29,7 @@ export default function SettingsPage({ user, kaname }: { user: UserDto; kaname: 
     { id: "history", label: "История", icon: <History size={16} /> },
     { id: "links", label: "Мои ссылки", icon: <Link2 size={16} /> },
     { id: "agent", label: "ИИ-агент (MCP)", icon: <Bot size={16} /> },
+    { id: "devices", label: "Устройства", icon: <Smartphone size={16} /> },
     { id: "transfer", label: "Перенос", icon: <FolderOpen size={16} /> },
     { id: "account", label: "Аккаунт", icon: <UserRound size={16} /> },
   ];
@@ -189,6 +192,46 @@ export default function SettingsPage({ user, kaname }: { user: UserDto; kaname: 
               Создать токен
             </Button>
           </form>
+        </section>}
+        {show("devices") && <section className="settings-card">
+          <div className="settings-card-heading">
+            <span className="settings-icon"><Smartphone size={22} /></span>
+            <div>
+              <h2>Устройства</h2>
+              <p>Телефоны, где вы вошли в приложение Ougi. Отключите тот, что потерян или больше не нужен.</p>
+            </div>
+          </div>
+          <div className="section-heading token-heading">
+            <h3>Подключённые устройства</h3>
+            <span className="small muted">{devices.length} активно</span>
+          </div>
+          <ErrorMessage error={error} />
+          <div className="token-list device-list">
+            {devices.map(device => (
+              <div key={device.id}>
+                <span className="token-dot"><Smartphone size={15} /></span>
+                <div>
+                  <strong title={device.name}>{device.name}</strong>
+                  <small>
+                    Подключено {new Date(device.createdAt).toLocaleDateString("ru-RU")}
+                    {device.lastUsedAt && <> · активность {new Date(device.lastUsedAt).toLocaleString("ru-RU", { dateStyle: "short", timeStyle: "short" })}</>}
+                  </small>
+                </div>
+                <Button className="subtle compact" aria-label={`Отключить ${device.name}`} onClick={async () => {
+                  try {
+                    await api(`/tokens/${device.id}`, "DELETE");
+                    await loadTokens();
+                    notify("Устройство отключено. Приложению на нём нужно будет войти заново.");
+                  } catch (e) {
+                    notify((e as Error).message, true);
+                  }
+                }}>Отключить</Button>
+              </div>
+            ))}
+            {!devices.length && <p className="muted small">
+              Пока нет устройств. Войдите в приложении Ougi на телефоне — он появится здесь.
+            </p>}
+          </div>
         </section>}
         {show("transfer") && <TransferSettings userId={user.id} />}
         {show("account") && kaname && <KanameSettings userId={user.id} />}

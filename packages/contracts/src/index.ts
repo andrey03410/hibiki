@@ -692,6 +692,24 @@ export const consumerItemSchema = z.object({
   artworkPath: z.string().nullable(), playable: z.boolean(),
 }).strict();
 export type ConsumerItem = z.infer<typeof consumerItemSchema>;
+/**
+ * Library snapshot for the Ougi mobile app, GET /api/offline/library (feature 34).
+ * A consumer card with download URLs: url is the original file, audio the lossless
+ * audio-only view of an MP4 video (bytes null until the file is inspected).
+ */
+export const offlineFileSchema = consumerFileSchema.extend({
+  url: z.string(),
+  audio: z.object({ url: z.string(), mime: z.literal("audio/mp4"), bytes: z.number().int().positive().nullable() }).strict().nullable(),
+}).strict();
+export type OfflineFile = z.infer<typeof offlineFileSchema>;
+export const offlineItemSchema = consumerItemSchema.extend({
+  preferred: offlineFileSchema.nullable(), files: z.array(offlineFileSchema),
+}).strict();
+export type OfflineItem = z.infer<typeof offlineItemSchema>;
+export const offlineLibrarySchema = z.object({
+  revision: z.string().regex(/^\d+$/), generatedAt: z.string(), items: z.array(offlineItemSchema),
+}).strict();
+export type OfflineLibrary = z.infer<typeof offlineLibrarySchema>;
 export const consumerUseSchema = z.object({
   itemId: idSchema, fileId: idSchema.optional(), visualTrackId: idSchema.optional(),
 }).strict();
