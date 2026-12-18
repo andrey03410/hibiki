@@ -17,8 +17,8 @@ const pendingTtlMs = 5 * 60_000;
 const codeTtlMs = 2 * 60_000;
 const maxEntries = 5000;
 
-interface PendingLogin { challenge: string; state: string; name: string; expires: number }
-interface IssuedCode { userId: string; challenge: string; name: string; expires: number }
+interface PendingLogin { challenge: string; state: string; name: string; expires: number; codeKey?: string }
+interface IssuedCode { pendingId: string; userId: string; challenge: string; name: string; expires: number }
 
 const startQuery = z.object({
   challenge: z.string().regex(/^[A-Za-z0-9_-]{43,128}$/),
@@ -73,24 +73,31 @@ export class DeviceLogins {
     const login = this.pending.get(id);
     return login && login.expires >= Date.now() ? login : undefined;
   }
-  /** Turns a pending request into a one-time code for the signed-in user. */
+  /**
+   * Issues a one-time code of a pending request for the signed-in user. A browser may refuse to open
+   * the app scheme without a tap, so the request stays until the exchange: a repeated visit (the
+   * site's «Открыть Ougi» button) issues a fresh code and invalidates the previous one.
+   */
   issue(id: string, userId: string) {
     const login = this.find(id);
-    this.pending.delete(id);
     invariant(login, 400, "device_login_expired", "Вход устарел");
+    if (login.codeKey) this.codes.delete(login.codeKey);
     this.sweep();
     invariant(this.codes.size < maxEntries, 429, "login_busy", "Слишком много попыток входа");
     const code = randomBytes(32).toString("base64url");
-    this.codes.set(digest(code), { userId, challenge: login.challenge, name: login.name, expires: Date.now() + codeTtlMs });
+    login.codeKey = digest(code);
+    this.codes.set(login.codeKey, { pendingId: id, userId, challenge: login.challenge, name: login.name,
+      expires: Math.min(Date.now() + codeTtlMs, login.expires + codeTtlMs) });
     return { code, state: login.state };
   }
-  /** Single use: the code is gone after any attempt, right or wrong. */
+  /** Single use: the code is gone after any attempt, right or wrong; a successful one ends the request. */
   redeem(code: string, verifier: string) {
     const key = digest(code);
     const issued = this.codes.get(key);
     this.codes.delete(key);
     if (!issued || issued.expires < Date.now() || s256(verifier) !== issued.challenge)
       throw new HttpError(400, "invalid_grant", "Код входа неверен или устарел. Начните вход в приложении заново.");
+    this.pending.delete(issued.pendingId);
     return issued;
   }
 }

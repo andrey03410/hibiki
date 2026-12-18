@@ -2320,6 +2320,7 @@ input[type="checkbox"]:checked:after {
   gap: 20px;
   color: #b99dd6;
   padding: 30px;
+  text-align: center;
 }
 .boot > span {
   font-size: 30px;

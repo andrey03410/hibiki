@@ -102,7 +102,7 @@ describe("device sign-in", () => {
   });
 
   it("sends a visitor without a session to the site sign-in and back", async () => {
-    const { challenge } = pkce();
+    const { verifier, challenge } = pkce();
     const pending = (await start({ challenge, state: "s" })).headers.location!;
     const anonymous = await app.inject({ method: "GET", url: pending });
     expect(anonymous.statusCode).toBe(302);
@@ -111,8 +111,12 @@ describe("device sign-in", () => {
     const { token } = await app.auth.createToken(ctx.userId, "agent");
     const bearer = await app.inject({ method: "GET", url: pending, headers: { authorization: "Bearer " + token } });
     expect(bearer.headers.location).toBe("/?next=" + encodeURIComponent(pending));
-    // The pending request survives the detour and is consumed by the signed-in visit.
-    expect((await app.inject({ method: "GET", url: pending, headers: alice })).headers.location).toMatch(/^ougi:\/\/auth\?code=/);
+    // The pending request survives the detour; a repeated visit replaces the code, the exchange ends it.
+    const codeOf = async () => new URL((await app.inject({ method: "GET", url: pending, headers: alice })).headers.location!).searchParams.get("code")!;
+    const first = await codeOf(), second = await codeOf();
+    expect(second).not.toBe(first);
+    expect((await exchange(first, verifier)).json().error.code).toBe("invalid_grant");
+    expect((await exchange(second, verifier)).statusCode).toBe(200);
     expect((await app.inject({ method: "GET", url: pending, headers: alice })).statusCode).toBe(400);
   });
 
