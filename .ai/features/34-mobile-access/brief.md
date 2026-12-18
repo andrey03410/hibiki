@@ -12,7 +12,7 @@
 Продакшен не трогаем, проверки с записью данных — только локально.
 
 Общие решения поставки — в задаче Ougi
-[01-hibiki-client](https://github.com/andrey03410/ougi/tree/codex/01-hibiki-client/.ai/features/01-hibiki-client)
+[01-hibiki-client](https://github.com/andrey03410/ougi/tree/main/.ai/features/01-hibiki-client)
 (техника T03 — вход устройства, T04 — синхронизация скачанного). Здесь доля Hibiki.
 
 ## Уточнения

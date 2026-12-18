@@ -1,7 +1,7 @@
 # Технические решения
 
 Автономный режим: решения T01… приняты агентом ([бриф](brief.md#режим)), основа —
-Ougi [tech.md T03/T04](https://github.com/andrey03410/ougi/tree/codex/01-hibiki-client/.ai/features/01-hibiki-client/tech.md).
+Ougi [tech.md T03/T04](https://github.com/andrey03410/ougi/tree/main/.ai/features/01-hibiki-client/tech.md).
 
 ## Исходная система
 
