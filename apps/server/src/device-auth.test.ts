@@ -32,13 +32,21 @@ async function signIn(challenge: string, state = "s-1", name = "Pixel 9") {
   expect(started.statusCode).toBe(302);
   const pending = started.headers.location!;
   expect(pending).toMatch(/^\/api\/auth\/device\/[A-Za-z0-9_-]{43}$/);
-  const done = await app.inject({ method: "GET", url: pending, headers: alice });
-  expect(done.statusCode).toBe(302);
-  const back = new URL(done.headers.location!);
+  const consent = await app.inject({ method: "GET", url: pending, headers: alice });
+  expect(consent.statusCode).toBe(200);
+  expect(consent.body).toContain(`<form method="post" action="${pending}">`);
+  expect(consent.body).not.toContain("ougi://");
+  const back = await allow(pending);
   expect(back.protocol + back.host + back.pathname).toBe("ougi:auth");
   expect(back.searchParams.get("state")).toBe(state);
-  expect(done.body).toContain("Открыть Ougi");
   return back.searchParams.get("code")!;
+}
+/** «Разрешить» on the consent page: a same-origin form post. */
+async function allow(pending: string, headers: Record<string, string> = alice) {
+  const done = await app.inject({ method: "POST", url: pending, headers: { ...headers, "content-type": "application/x-www-form-urlencoded",
+    origin: "http://localhost:8790" }, payload: "" });
+  expect(done.statusCode, done.body).toBe(303);
+  return new URL(done.headers.location!);
 }
 const exchange = (code: string, verifier: string) =>
   app.inject({ method: "POST", url: "/api/auth/device/token", payload: { code, verifier } });
@@ -96,7 +104,7 @@ describe("device sign-in", () => {
     // Defaults: redirect ougi://auth, name «Ougi».
     const { verifier, challenge: second } = pkce();
     const pending = (await start({ challenge: second, state: "s" })).headers.location!;
-    const code = new URL((await app.inject({ method: "GET", url: pending, headers: alice })).headers.location!).searchParams.get("code")!;
+    const code = (await allow(pending)).searchParams.get("code")!;
     expect((await exchange(code, verifier)).statusCode).toBe(200);
     expect((await ctx.db.apiToken.findFirstOrThrow()).name).toBe("Ougi");
   });
@@ -107,17 +115,35 @@ describe("device sign-in", () => {
     const anonymous = await app.inject({ method: "GET", url: pending });
     expect(anonymous.statusCode).toBe(302);
     expect(anonymous.headers.location).toBe("/?next=" + encodeURIComponent(pending));
-    // A Bearer token is not a browser session: it never issues a code.
+    // A Bearer token is not a browser session: it never reaches the consent.
     const { token } = await app.auth.createToken(ctx.userId, "agent");
     const bearer = await app.inject({ method: "GET", url: pending, headers: { authorization: "Bearer " + token } });
     expect(bearer.headers.location).toBe("/?next=" + encodeURIComponent(pending));
-    // The pending request survives the detour; a repeated visit replaces the code, the exchange ends it.
-    const codeOf = async () => new URL((await app.inject({ method: "GET", url: pending, headers: alice })).headers.location!).searchParams.get("code")!;
-    const first = await codeOf(), second = await codeOf();
+    // The pending request survives the detour; «Разрешить» again gives another code, the exchange ends all.
+    const first = (await allow(pending)).searchParams.get("code")!, second = (await allow(pending)).searchParams.get("code")!;
     expect(second).not.toBe(first);
-    expect((await exchange(first, verifier)).json().error.code).toBe("invalid_grant");
     expect((await exchange(second, verifier)).statusCode).toBe(200);
+    expect((await exchange(first, verifier)).json().error.code).toBe("invalid_grant");
     expect((await app.inject({ method: "GET", url: pending, headers: alice })).statusCode).toBe(400);
+    expect((await app.inject({ method: "POST", url: pending, headers: { ...alice, "content-type": "application/x-www-form-urlencoded" }, payload: "" })).statusCode).toBe(400);
+  });
+
+  it("issues codes only on a same-origin consent with a browser session", async () => {
+    const { challenge } = pkce();
+    const pending = (await start({ challenge, state: "s", name: "<b>Phone</b>" })).headers.location!;
+    const consent = await app.inject({ method: "GET", url: pending, headers: alice });
+    expect(consent.body).toContain("&lt;b&gt;Phone&lt;/b&gt;");
+    expect(consent.headers["content-security-policy"]).toContain("form-action 'self' ougi:");
+    // A real browser sends Origin: null from a no-referrer page, and the Origin check would refuse the form.
+    expect(consent.headers["referrer-policy"]).toBe("same-origin");
+    const post = (headers: Record<string, string>) => app.inject({ method: "POST", url: pending,
+      headers: { "content-type": "application/x-www-form-urlencoded", ...headers }, payload: "" });
+    expect((await post({ ...alice, origin: "https://evil.example" })).statusCode).toBe(403);
+    expect((await post({})).statusCode).toBe(401);
+    const { token } = await app.auth.createToken(ctx.userId, "agent");
+    expect((await post({ authorization: "Bearer " + token })).statusCode).toBe(401);
+    for (let i = 0; i < 5; i++) await allow(pending);
+    expect((await post(alice)).statusCode).toBe(429);
   });
 
   it("caps pending requests", () => {
@@ -179,8 +205,12 @@ describe("device tokens", () => {
     expect((await logout(second)).statusCode).toBe(401);
   });
 
-  it("creates only agent tokens from the settings form", async () => {
+  it("creates only agent tokens from the settings form and keeps tokens away from tokens", async () => {
     const created = await app.inject({ method: "POST", url: "/api/tokens", headers: alice, payload: { name: "Codex", kind: "device" } });
     expect(created.json()).toMatchObject({ name: "Codex", kind: "agent" });
+    const device = { authorization: "Bearer " + await deviceToken() };
+    for (const [method, url] of [["GET", "/api/tokens"], ["POST", "/api/tokens"], ["DELETE", `/api/tokens/${created.json().id}`]] as const)
+      expect((await app.inject({ method, url, headers: device, payload: method === "POST" ? { name: "x" } : undefined })).statusCode).toBe(403);
+    expect(await ctx.db.apiToken.count()).toBe(2);
   });
 });

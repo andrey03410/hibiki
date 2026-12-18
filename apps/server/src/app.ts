@@ -663,19 +663,21 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
     return (request.query as { patch?: string }).patch === "1"
       ? Object.fromEntries(Object.keys(patch).map(key => [key, saved[key]])) : saved;
   });
-  app.get("/api/tokens", async (request) => ({
-    tokens: await auth.listTokens(request.user!.id),
+  // Tokens are managed only from the browser: a token must not mint, list or revoke tokens
+  // (a device token would otherwise get an MCP token; parity exception «tokens»).
+  app.get("/api/tokens", async (request, reply) => ({
+    tokens: await auth.listTokens(browserOwner(request, reply)),
   }));
-  app.post("/api/tokens", (request) =>
+  app.post("/api/tokens", (request, reply) =>
     auth.createToken(
-      request.user!.id,
+      browserOwner(request, reply),
       z
         .object({ name: z.string().max(100).default("Агент") })
         .parse(request.body).name,
     ),
   );
-  app.delete("/api/tokens/:id", async (request) => {
-    await auth.deleteToken(request.user!.id, idOf(request));
+  app.delete("/api/tokens/:id", async (request, reply) => {
+    await auth.deleteToken(browserOwner(request, reply), idOf(request));
     return { ok: true };
   });
   for (const audio of [false, true]) {

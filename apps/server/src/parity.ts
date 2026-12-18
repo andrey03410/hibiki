@@ -26,6 +26,7 @@ export const PARITY: Record<string, ParityEntry> = {
   "GET /api/me": tools("capabilities"),
   "GET /api/auth/device": exception("device"),
   "GET /api/auth/device/:id": exception("device"),
+  "POST /api/auth/device/:id": exception("device"),
   "POST /api/auth/device/token": exception("device"),
   "POST /api/auth/device/logout": exception("device"),
   "GET /api/offline/library": exception("offline"),

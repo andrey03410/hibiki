@@ -403,7 +403,10 @@ it("signs the Ougi app in through Kaname and applies central access to its token
     const pending = (await start()).headers.location!;
     const anonymous = await f.app.inject({ url: pending });
     expect(anonymous.headers.location).toBe("/api/auth/kaname/login?next=" + encodeURIComponent(pending));
-    const back = new URL((await f.app.inject({ url: pending, headers: f.alice })).headers.location!);
+    expect((await f.app.inject({ url: pending, headers: f.alice })).statusCode).toBe(200);
+    const allow = async (url: string) => new URL((await f.app.inject({ method: "POST", url, headers: { ...f.alice,
+      "content-type": "application/x-www-form-urlencoded" }, payload: "" })).headers.location!);
+    const back = await allow(pending);
     const exchange = await f.app.inject({ method: "POST", url: "/api/auth/device/token", payload: { code: back.searchParams.get("code"), verifier } });
     expect(exchange.json().user.login).toBe("alice");
     const device = { authorization: "Bearer " + exchange.json().token };
@@ -414,7 +417,7 @@ it("signs the Ougi app in through Kaname and applies central access to its token
     expect((await f.app.inject({ url: "/api/offline/library", headers: device })).statusCode).toBe(403);
     // A code issued before the suspension is not exchanged after it.
     f.grants.set("alice", { role: "user", login: "alice", items: 50, storageBytes: 1_000_000_000 });
-    const second = new URL((await f.app.inject({ url: (await start()).headers.location!, headers: f.alice })).headers.location!);
+    const second = await allow((await start()).headers.location!);
     f.grants.delete("alice");
     expect((await f.app.inject({ method: "POST", url: "/api/auth/device/token",
       payload: { code: second.searchParams.get("code"), verifier } })).statusCode).toBe(403);

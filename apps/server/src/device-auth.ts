@@ -16,8 +16,9 @@ export const DEVICE_NEXT = /^\/api\/auth\/device\/[A-Za-z0-9_-]{43}$/;
 const pendingTtlMs = 5 * 60_000;
 const codeTtlMs = 2 * 60_000;
 const maxEntries = 5000;
+const codesPerLogin = 5;
 
-interface PendingLogin { challenge: string; state: string; name: string; expires: number; codeKey?: string }
+interface PendingLogin { challenge: string; state: string; name: string; expires: number; codeKeys: Set<string> }
 interface IssuedCode { pendingId: string; userId: string; challenge: string; name: string; expires: number }
 
 const startQuery = z.object({
@@ -37,19 +38,25 @@ const cleanName = (name?: string) => (name ?? "").replace(/[\x00-\x1f\x7f]/g, " 
 const escapeHtml = (value: string) =>
   value.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
-function page(reply: FastifyReply, status: number, title: string, text: string, link?: { href: string; label: string }) {
+interface PageAction { href: string; label: string; post?: boolean }
+function page(reply: FastifyReply, status: number, title: string, lines: string[], action?: PageAction) {
   const body = `<!doctype html><html lang="ru"><head><meta charset="utf-8">` +
     `<meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title>` +
     `<style>body{font:16px/1.5 system-ui,sans-serif;margin:0;display:grid;place-items:center;min-height:100vh;` +
-    `background:#f6f3ee;color:#24211d}main{max-width:26rem;padding:1.5rem}a{display:inline-block;margin-top:1rem;` +
-    `padding:.75rem 1.25rem;border-radius:999px;background:#24211d;color:#fff;text-decoration:none}</style></head>` +
-    `<body><main><h1>${escapeHtml(title)}</h1><p>${escapeHtml(text)}</p>` +
-    (link ? `<a href="${escapeHtml(link.href)}">${escapeHtml(link.label)}</a>` : "") +
+    `background:#121018;color:#e9e2f2}main{max-width:26rem;padding:1.5rem}p{color:#b6a9c6}` +
+    `a,button{display:inline-block;margin-top:1rem;min-height:48px;padding:.75rem 1.5rem;border:0;border-radius:14px;` +
+    `background:#bfa6ff;color:#1b1424;font:600 16px system-ui,sans-serif;text-decoration:none;cursor:pointer}</style></head>` +
+    `<body><main><h1>${escapeHtml(title)}</h1>${lines.map(line => `<p>${escapeHtml(line)}</p>`).join("")}` +
+    (action?.post ? `<form method="post" action="${escapeHtml(action.href)}"><button type="submit">${escapeHtml(action.label)}</button></form>`
+      : action ? `<a href="${escapeHtml(action.href)}">${escapeHtml(action.label)}</a>` : "") +
     `</main></body></html>`;
   return reply.code(status)
     .header("cache-control", "no-store")
-    .header("referrer-policy", "no-referrer")
-    .header("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'")
+    // Not no-referrer: with it Chrome posts the consent form with «Origin: null», which onRequest refuses.
+    .header("referrer-policy", "same-origin")
+    .header("x-frame-options", "DENY")
+    // form-action also covers the redirect after the submission, hence the app scheme.
+    .header("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' ougi:")
     .type("text/html; charset=utf-8")
     .send(body);
 }
@@ -66,7 +73,8 @@ export class DeviceLogins {
     this.sweep();
     invariant(this.pending.size < maxEntries, 429, "login_busy", "Слишком много попыток входа");
     const id = randomBytes(32).toString("base64url");
-    this.pending.set(id, { challenge: input.challenge, state: input.state, name: cleanName(input.name), expires: Date.now() + pendingTtlMs });
+    this.pending.set(id, { challenge: input.challenge, state: input.state, name: cleanName(input.name),
+      expires: Date.now() + pendingTtlMs, codeKeys: new Set() });
     return id;
   }
   find(id: string) {
@@ -74,20 +82,19 @@ export class DeviceLogins {
     return login && login.expires >= Date.now() ? login : undefined;
   }
   /**
-   * Issues a one-time code of a pending request for the signed-in user. A browser may refuse to open
-   * the app scheme without a tap, so the request stays until the exchange: a repeated visit (the
-   * site's «Открыть Ougi» button) issues a fresh code and invalidates the previous one.
+   * Issues a one-time code of a pending request for the user who allowed it. A browser may refuse
+   * to open the app scheme, so the request stays until the exchange and another «Разрешить» issues
+   * another code (at most a few); the first successful exchange ends the request and all its codes.
    */
   issue(id: string, userId: string) {
     const login = this.find(id);
     invariant(login, 400, "device_login_expired", "Вход устарел");
-    if (login.codeKey) this.codes.delete(login.codeKey);
     this.sweep();
-    invariant(this.codes.size < maxEntries, 429, "login_busy", "Слишком много попыток входа");
+    invariant(this.codes.size < maxEntries && login.codeKeys.size < codesPerLogin, 429, "login_busy", "Слишком много попыток входа");
     const code = randomBytes(32).toString("base64url");
-    login.codeKey = digest(code);
-    this.codes.set(login.codeKey, { pendingId: id, userId, challenge: login.challenge, name: login.name,
-      expires: Math.min(Date.now() + codeTtlMs, login.expires + codeTtlMs) });
+    const key = digest(code);
+    login.codeKeys.add(key);
+    this.codes.set(key, { pendingId: id, userId, challenge: login.challenge, name: login.name, expires: Date.now() + codeTtlMs });
     return { code, state: login.state };
   }
   /** Single use: the code is gone after any attempt, right or wrong; a successful one ends the request. */
@@ -97,6 +104,7 @@ export class DeviceLogins {
     this.codes.delete(key);
     if (!issued || issued.expires < Date.now() || s256(verifier) !== issued.challenge)
       throw new HttpError(400, "invalid_grant", "Код входа неверен или устарел. Начните вход в приложении заново.");
+    for (const other of this.pending.get(issued.pendingId)?.codeKeys ?? []) this.codes.delete(other);
     this.pending.delete(issued.pendingId);
     return issued;
   }
@@ -104,21 +112,22 @@ export class DeviceLogins {
 
 const browserSession = (request: FastifyRequest) =>
   Boolean(request.user && !request.headers.authorization && request.cookies.hibiki_session);
+const expired = (reply: FastifyReply) =>
+  page(reply, 400, "Вход устарел", ["Вернитесь в приложение Ougi и начните вход заново."]);
 
 export function registerDeviceAuth(app: FastifyInstance, db: Db, auth: AuthService, logins = new DeviceLogins()) {
   app.get("/api/auth/device", async (request, reply) => {
     const input = startQuery.safeParse(request.query);
     if (!input.success)
-      return page(reply, 400, "Не удалось начать вход",
-        "Ссылка входа повреждена. Вернитесь в приложение и начните вход заново.");
+      return page(reply, 400, "Не удалось начать вход", ["Ссылка входа повреждена. Вернитесь в приложение и начните вход заново."]);
     const id = logins.start(input.data);
     return reply.header("cache-control", "no-store").redirect(`/api/auth/device/${id}`);
   });
 
   app.get("/api/auth/device/:id", async (request, reply) => {
     const { id } = z.object({ id: z.string() }).parse(request.params);
-    if (!/^[A-Za-z0-9_-]{43}$/.test(id) || !logins.find(id))
-      return page(reply, 400, "Вход устарел", "Вернитесь в приложение и начните вход заново.");
+    const login = /^[A-Za-z0-9_-]{43}$/.test(id) ? logins.find(id) : undefined;
+    if (!login) return expired(reply);
     if (!browserSession(request)) {
       const next = `/api/auth/device/${id}`;
       reply.header("cache-control", "no-store");
@@ -126,14 +135,26 @@ export function registerDeviceAuth(app: FastifyInstance, db: Db, auth: AuthServi
         ? `/api/auth/kaname/login?next=${encodeURIComponent(next)}`
         : `/?next=${encodeURIComponent(next)}`);
     }
-    const { code, state } = logins.issue(id, request.user!.id);
-    const target = `${DEVICE_REDIRECT}?${new URLSearchParams({ code, state })}`;
-    reply.header("location", target);
-    // Some browsers do not follow a redirect to an app scheme: the page keeps a link to it.
-    return page(reply, 302, "Возвращаемся в приложение", "Если приложение не открылось само, нажмите кнопку.",
-      { href: target, label: "Открыть Ougi" });
+    // Consent: a link opened in a signed-in browser never hands a code out on its own.
+    return page(reply, 200, "Войти в Ougi?", [
+      `Приложение «${login.name}» получит доступ к медиатеке ${request.user!.login}: прослушивание и скачивание на устройство.`,
+      "Разрешайте, только если сами начали вход в приложении. Отключить устройство можно в настройках Hibiki → «Устройства».",
+    ], { href: `/api/auth/device/${id}`, label: "Разрешить", post: true });
   });
 
+  // The consent form posts here; the Origin check of onRequest and SameSite=Lax keep other sites out.
+  app.register(async scope => {
+    scope.addContentTypeParser("application/x-www-form-urlencoded", { parseAs: "string", bodyLimit: 1024 }, (_request, _body, done) => done(null, {}));
+    scope.post("/api/auth/device/:id", async (request, reply) => {
+      const { id } = z.object({ id: z.string() }).parse(request.params);
+      if (!/^[A-Za-z0-9_-]{43}$/.test(id) || !logins.find(id)) return expired(reply);
+      invariant(browserSession(request), 401, "unauthorized", "Войдите в Hibiki");
+      const { code, state } = logins.issue(id, request.user!.id);
+      const target = `${DEVICE_REDIRECT}?${new URLSearchParams({ code, state })}`;
+      // If the browser does not open the app, the consent page stays and «Разрешить» works again.
+      return reply.code(303).header("cache-control", "no-store").header("referrer-policy", "no-referrer").header("location", target).send();
+    });
+  });
   app.post("/api/auth/device/token", async (request, reply) => {
     reply.header("cache-control", "no-store");
     const input = exchangeBody.safeParse(request.body);

@@ -218,7 +218,7 @@ function Auth({
                 placeholder="3–40 латинских букв, цифр, _ или -"
                 minLength={3}
                 maxLength={40}
-                pattern="[a-zA-Z0-9_-]{3,40}"
+                pattern="[a-zA-Z0-9_\-]{3,40}"
                 required
                 autoFocus
               />
@@ -267,37 +267,18 @@ function Auth({
   );
 }
 
-/** After the site sign-in started by the Ougi app; a tap opens the app when the browser did not. */
-function ReturnToApp({ next }: { next: string }) {
-  const [stuck, setStuck] = useState(false);
-  useEffect(() => {
-    const timer = setTimeout(() => setStuck(true), 2500);
-    return () => clearTimeout(timer);
-  }, []);
-  return (
-    <div className="boot">
-      <AudioLines size={40} />
-      <span>Возвращаемся в приложение Ougi…</span>
-      {stuck ? <>
-        <p>Если приложение не открылось, нажмите кнопку.</p>
-        <a className="button primary" href={next}>Открыть Ougi <ArrowUpRight size={17} /></a>
-      </> : <LoaderCircle className="spin" size={22} />}
-    </div>
-  );
-}
-
 function App() {
   const [user, setUser] = useState<UserDto | null>(null),
     [setup, setSetup] = useState(false),
     [kaname, setKaname] = useState(false),
     [loading, setLoading] = useState(true),
-    [toApp, setToApp] = useState<string | null>(null),
+    [toApp, setToApp] = useState(false),
     [loadError, setLoadError] = useState("");
   function enter(user: UserDto | null) {
-    // Sign-in started by the Ougi app: once there is a session, the server hands the app its code.
+    // Sign-in started by the Ougi app: once there is a session, the server asks to allow the device.
     const next = user && deviceLoginNext(location.search);
     if (next) {
-      setToApp(next);
+      setToApp(true);
       window.location.assign(next);
       return;
     }
@@ -321,7 +302,14 @@ function App() {
   useEffect(() => {
     void check();
   }, []);
-  if (toApp) return <ReturnToApp next={toApp} />;
+  if (toApp)
+    return (
+      <div className="boot">
+        <AudioLines size={40} />
+        <span>Открываем вход в приложение Ougi…</span>
+        <LoaderCircle className="spin" size={22} />
+      </div>
+    );
   if (loading)
     return (
       <div className="boot">

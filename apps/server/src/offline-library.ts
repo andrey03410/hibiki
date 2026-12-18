@@ -37,28 +37,34 @@ async function viewRows(tx: Tx, ownerId: string, ids: string[]) {
  * Everything the Ougi app needs to keep the owner's library on the phone (feature 34, Ougi T04):
  * compact cards of all own records with own files only (borrowed sources stay out), each file with
  * its download URL and the audio-only view of a video, the site's cover route and the revision.
+ *
+ * The revision is read first and every batch is a short transaction of its own, so the shared
+ * SQLite connection is not held for the whole library: a change made while the snapshot is built
+ * may already be in it, and the next sync sees a newer revision and reads again.
  */
 export async function offlineLibrary(db: Db, ownerId: string): Promise<OfflineLibrary> {
-  return db.$transaction(async tx => {
-    const user = await tx.user.findUniqueOrThrow({ where: { id: ownerId }, select: { libraryRevision: true } });
-    const ids = (await tx.item.findMany({
-      where: { ownerId }, select: { id: true }, orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-    })).map(row => row.id);
-    const cards = [];
-    for (let at = 0; at < ids.length; at += batch) cards.push(...await consumerItems(tx, ownerId, ids.slice(at, at + batch)));
-    const views = await viewRows(tx, ownerId, [...new Set(cards.flatMap(card => card.files.map(file => file.fileId)))]);
+  const { libraryRevision } = await db.user.findUniqueOrThrow({ where: { id: ownerId }, select: { libraryRevision: true } });
+  const ids = (await db.item.findMany({
+    where: { ownerId }, select: { id: true }, orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+  })).map(row => row.id);
+  const items: OfflineLibrary["items"] = [];
+  for (let at = 0; at < ids.length; at += batch) {
+    const { cards, views } = await db.$transaction(async tx => {
+      const cards = await consumerItems(tx, ownerId, ids.slice(at, at + batch));
+      return { cards, views: await viewRows(tx, ownerId, [...new Set(cards.flatMap(card => card.files.map(file => file.fileId)))]) };
+    });
     const offlineFile = (file: ConsumerFile): OfflineFile => ({
       ...file, url: `/files/${encodeURIComponent(file.fileId)}`, audio: audioView(file, views.get(file.fileId)),
     });
-    const items = cards.map(card => {
+    for (const card of cards) {
       const files = card.files.map(offlineFile);
-      return {
+      items.push({
         ...card,
         files,
         preferred: card.preferred ? files.find(file => file.fileId === card.preferred!.fileId) ?? null : null,
         artworkPath: card.artworkPath ? `/api/items/${encodeURIComponent(card.id)}/artwork?size=cover` : null,
-      };
-    });
-    return { revision: String(user.libraryRevision), generatedAt: new Date().toISOString(), items };
-  }, { timeout: 60_000 });
+      });
+    }
+  }
+  return { revision: String(libraryRevision), generatedAt: new Date().toISOString(), items };
 }
