@@ -12,7 +12,7 @@ Redis, внешний брокер, встроенная LLM и ключи LLM-�
 |---|---|
 | `packages/contracts/src/index.ts` | DTO, Zod-схемы, AST правил v1, настройки |
 | `packages/core/src/` | Чистые validator/resolver плейлистов и очередь |
-| `auth.ts` | Аккаунты, cookie-сессии, личные MCP-токены |
+| `auth.ts` | Аккаунты, cookie-сессии, личные токены агента и устройств |
 | `history.ts`, `notes.ts` | Личные данные, сводка, CSV, явная очистка; `HistoryActions` — общий слой сайта и MCP |
 | `replacement.ts`, `youtube-sync.ts` | Кандидаты источников (`ReplacementActions`), внешний состав, уведомления |
 | `upload-targets.ts`, `source-removal.ts` | Загрузка в существующую карточку, пакетное удаление источников |
@@ -41,6 +41,23 @@ Source, MediaFile, Tag, ItemTag, Playlist, Job, Setting. У item постоян�
 Сессия браузера хранится в HttpOnly/SameSite=Lax cookie на 30 дней; при HTTPS
 включается Secure. Пароли — bcrypt, в БД хранятся хэши сессий и MCP-токенов.
 Сырой MCP-токен показывается при создании; его можно отозвать.
+
+Личные токены `ApiToken` двух видов (`kind`, задача [34](../features/34-mobile-access/README.md)):
+`agent` — MCP-токен из настроек, `device` — токен приложения Ougi, выданный входом устройства
+(`device-auth.ts`): `GET /api/auth/device` (PKCE S256, `redirect=ougi://auth`) → страница
+согласия `/api/auth/device/:id` в браузере с сессией → её форма `POST` выдаёт одноразовый код
+(2 мин, в памяти только sha256) и 303 на `ougi://auth?code&state` → `POST /api/auth/device/token`
+меняет код и verifier на токен; `POST /api/auth/device/logout` удаляет токен устройства.
+`lastUsedAt` обновляется не чаще раза в 10 минут. Форма обмена — [contract.md](../features/34-mobile-access/contract.md).
+
+Доступ запроса (`request-access.ts`): **личный** — сессия браузера или токен `device`
+(`personalOwner`/`personalAccess`, приложение — тот же владелец, что и сайт); токен `agent`
+не проходит браузерные проверки (заметки, история, страницы медиатеки, личные задания и т. п.)
+и работает через MCP. Только браузер (`browserOnlyOwner`/`browserSession`): выпуск и отзыв
+токенов, согласие устройства, вход/выход/регистрация и модерация Kaname `/api/kaname/admin*`.
+`/mcp` отвечает 403 на токен `device`. `GET /api/offline/library` (`offline-library.ts`) —
+снимок всех своих записей для скачивания в приложение: карточки `consumerItems` с URL файлов,
+звуковым представлением MP4 и маршрутом обложки сайта, пакеты по 500 id короткими транзакциями.
 
 Owner определяется сессией или Bearer-токеном. Сервисы заново проверяют владение
 items, тегами, плейлистами, заданиями и файлами; resolver получает только библиотеку

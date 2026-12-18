@@ -137,7 +137,12 @@ IntersectionObserver запрашивает следующую страницу.
 «Настройки → История и данные», режим синхронизации — «YouTube-плейлисты».
 Библиотека, задания и уведомления обновляются опросом.
 Настройки (`SettingsPage.tsx`) разбиты на разделы с левым меню, раздел — в `?section=`:
-storage, youtube, history, links, agent, transfer, account. Задания (`JobsPage.tsx`)
+storage, youtube, history, links, agent, devices, transfer, account. «Устройства» (задача
+[34](../features/34-mobile-access/README.md)) — токены вида `device` из `/api/tokens`: название,
+дата подключения, последняя активность и «Отключить»; раздел агента показывает только токены
+`agent`. Форма входа следует `?next=` только для `/api/auth/device/<43 символа>`
+(`device-login.ts`): после входа, регистрации или при уже открытой сессии — `location.assign`
+на страницу согласия устройства; при Kaname тот же `next` уходит в `/api/auth/kaname/login`. Задания (`JobsPage.tsx`)
 группируются в «Сейчас» и «Ранее» (`groupsOf`). Шапка плейлиста окрашена цветом его
 обложки (`useCoverTint`), мини-плеер и сцена — цветом текущей обложки через `--amb`.
 

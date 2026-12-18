@@ -31,44 +31,51 @@ Ougi [tech.md T03/T04](https://github.com/andrey03410/ougi/tree/codex/01-hibiki-
   вид токена; `lastUsedAt` обновляется не чаще раза в 10 минут (одна запись в БД на
   токен за окно — дёшево). `userByToken` остаётся для API и принимает оба вида.
   `/mcp` отвечает 403 (JSON-RPC `-32001`) на токен устройства. `GET /api/tokens` отдаёт
-  `kind` и `lastUsedAt`; `POST /api/tokens` создаёт только `agent`.
+  `kind` и `lastUsedAt`; `POST /api/tokens` создаёт только `agent`; все `/api/tokens` —
+  только сессия браузера (раньше их принимал и Bearer агента).
 
 ### T02. Вход устройства
 
-- Новый модуль `device-auth.ts`, маршруты под `/api/auth/device*`:
+- Новый модуль `device-auth.ts`, маршруты под `/api/auth/device*` (формы — [contract.md](contract.md)):
   - `GET /api/auth/device?challenge&state&name&redirect` — `challenge` 43–128 base64url,
     `state` 1–200 печатных символов, `name` до 100 (по умолчанию «Ougi»), `redirect`
     строго `ougi://auth` (по умолчанию он же). Запрос кладётся в память (5 мин, предел
     5000) под случайным id из 43 символов base64url, ответ — 302 на `/api/auth/device/<id>`.
-  - `GET /api/auth/device/:id` — есть браузерная сессия → запрос удаляется, выдаётся
-    одноразовый код (32 случайных байта, в памяти только sha256, 2 мин, предел 5000),
-    ответ 302 на `ougi://auth?code&state` и маленькая HTML-страница со ссылкой
-    (запасной путь, если браузер не перешёл по своей схеме). Нет сессии: Kaname →
-    `/api/auth/kaname/login?next=/api/auth/device/<id>` (белый список `next` расширен
-    regex `^/api/auth/device/[A-Za-z0-9_-]{43}$`); локально → `/?next=…`. Устаревший
-    id → HTML-страница «начните вход в приложении заново», 400.
+  - `GET /api/auth/device/:id` — есть браузерная сессия → страница согласия (P02) с формой
+    `POST` на тот же адрес. Нет сессии: Kaname → `/api/auth/kaname/login?next=/api/auth/device/<id>`
+    (белый список `next` расширен regex `^/api/auth/device/[A-Za-z0-9_-]{43}$`); локально →
+    `/?next=…`. Устаревший id → HTML «начните вход в приложении заново», 400.
+  - `POST /api/auth/device/:id` — только сессия браузера (Origin проверяет `onRequest`,
+    cookie `SameSite=Lax`), одноразовый код (32 случайных байта, в памяти только sha256,
+    2 мин, до 5 на запрос), ответ 303 на `ougi://auth?code&state`. Запрос живёт до обмена:
+    если браузер не открыл приложение, «Разрешить» нажимается снова.
+    Страница отдаёт `Referrer-Policy: same-origin`: с `no-referrer` Chrome шлёт форму с
+    `Origin: null`, и проверка Origin её отвергает (найдено в живой проверке). CSP
+    `form-action 'self' ougi:` — Chrome применяет его и к переадресации после формы.
   - `POST /api/auth/device/token {code, verifier}` — код удаляется при любой попытке
     (одноразовый, перебор verifier бесполезен), проверяются срок и
-    `base64url(sha256(verifier)) === challenge` (RFC 7636 S256); при Kaname — заново
-    `ownerAccess`. Ответ `{ token, user: { id, login } }`; иначе 400 `invalid_grant`.
+    `base64url(sha256(verifier)) === challenge` (RFC 7636 S256); удачный обмен закрывает
+    запрос и все его коды; при Kaname — заново `ownerAccess`. Ответ `{ token, user: { id, login } }`;
+    иначе 400 `invalid_grant`.
   - `POST /api/auth/device/logout` с Bearer токена устройства удаляет его; токен агента
     → 403, без токена → 401.
 - Сайт: `device-login.ts` проверяет `?next=` тем же строгим regex; после входа/регистрации
   и при уже открытой сессии — `window.location.assign(next)`. При Kaname ссылка «Войти
   через Kaname» передаёт тот же `next`.
-- Риск: без экрана согласия ссылку `/api/auth/device/<id>`, созданную злоумышленником,
-  может открыть вошедший пользователь; код уйдёт в `ougi://auth` на его устройстве и
-  пригодится злоумышленнику только с приложением, перехватывающим схему `ougi://` на
-  том же телефоне. Принято (P02); экран согласия — возможная доработка.
 - Kaname: Bearer токена устройства проходит тот же `ownerAccess` в `onRequest`, что и
   токен агента; при включении Kaname старые локальные токены закрыты (флаг `kaname`).
+- Ограничение: предел 5000 ожидающих входов общий (как у входа Kaname); ограничения по
+  IP нет — за обратным прокси все запросы приходят с одного адреса (`trustProxy` не включён).
 
 ### T03. Снимок для скачивания
 
-- `GET /api/offline/library` (любой вход: сессия, токен устройства или агента) →
-  `{ revision, generatedAt, items }`. В одной транзакции: ревизия `libraryRevision`,
-  id всех записей владельца (по `createdAt, id`), `consumerItems` (без дублирования
-  логики), затем один пакетный запрос `MediaFile` по fileId для звукового представления.
+- `GET /api/offline/library` (сессия, токен устройства или агента) →
+  `{ revision, generatedAt, items }`. Сначала ревизия `libraryRevision` и id всех записей
+  владельца (по `createdAt, id`), затем пакеты по 500 id — каждый своей короткой транзакцией:
+  `consumerItems` (без дублирования логики) и один запрос `MediaFile` для звукового
+  представления. Общая связь SQLite не занята на всё время сборки; изменение во время
+  сборки даст новую ревизию при следующей синхронизации. Предел 500 — как в остальных
+  `IN`-списках проекта: драйвер SQLite отвергает больше (P2029, проверено тестом на 3000).
 - `OfflineItem` = `ConsumerItem`, где `artworkPath` — маршрут сайта
   `/api/items/<id>/artwork?size=cover`, а у каждого файла (и `preferred`) добавлены
   `url: "/files/<fileId>"` и `audio`:
@@ -80,18 +87,40 @@ Ougi [tech.md T03/T04](https://github.com/andrey03410/ougi/tree/codex/01-hibiki-
 
 ### T04. Паритет
 
-- Новые исключения `parity.ts`: `device` (вход и выход приложения) и `offline`
-  (дословная причина владельца). `capabilities.parity` перечисляет их агенту.
+- Новые исключения `parity.ts`: `device` (вход, согласие и выход приложения) и `offline`
+  (дословная причина владельца). `capabilities.parity` перечисляет их агенту. Новых действий
+  сайта задача не добавляет: приложение пользуется теми же маршрутами, что и сайт.
+
+### T05. Токен устройства — личный доступ владельца
+
+- Требование оркестратора (В1 «полный порт всех возможностей сайта»): приложение — личное
+  устройство владельца. `onRequest` запоминает вид токена (`request.tokenKind`), модуль
+  `request-access.ts` даёт одну проверку: `personalAccess`/`personalOwner` — сессия браузера
+  или токен `device`; `browserSession`/`browserOnlyOwner` — только браузер.
+- `personalOwner` заменил прежние браузерные проверки: `browserOwner` (заметки, избранное,
+  `/api/library/overview|page|items|section-covers|ids`, плейлисты `/:id`, `detail`, `rows`,
+  `exclusions`, `playback`, `preview` с `cards`, классификация, `PUT /api/settings`
+  `agentPrivateBackups`), `browserAccess` (личные задания и импорт, экспорт, правила по
+  истории, `/api/library`), история (`history.ts`), замены (`replacement.ts`), YouTube-
+  синхронизация (`youtube-sync.ts`). Токен агента ведёт себя как раньше (403 или скрытые
+  личные задания).
+- Только браузер (записанные исключения): `/api/tokens` (выпуск, список, отзыв — токен не
+  выпускает токены, иначе токен устройства получил бы MCP), согласие устройства
+  `/api/auth/device/:id`, вход/выход/регистрация сайта, модерация Kaname `/api/kaname/admin*`.
+- `/files/*`, `/files/*/audio`, обложки и видеоряд принимают любой токен владельца (как раньше).
 
 ## Мобильная раскладка
 
 Новая вкладка «Устройства» в `SettingsPage.tsx` переиспользует `settings-card` и
 `token-list`, которые уже адаптированы под телефон (`design-mobile.css`). Проверка —
-`scripts/mobile-audit.mjs` на `/settings?section=devices` и ручной просмотр 320–430 px;
-десктоп — снимок раздела «ИИ-агент» не изменился.
+`scripts/mobile-audit.mjs` на `/settings?section=devices`, `/settings?section=agent`, экран
+согласия `/api/auth/device/<id>` (своя страница сервера, 16 px, кнопка 48 px) и экран
+перехода `/?next=…`; ручной просмотр 320–430 px; десктоп — `png-diff` разделов настроек
+против main (меняется только левое меню: новый пункт).
 
 ## Затронутые зоны
 
 - [`.ai/map/architecture.md`](../../map/architecture.md) — токены устройств, вход приложения, снимок.
 - [`.ai/map/mcp.md`](../../map/mcp.md) — токен устройства не принимается, новые исключения паритета.
 - [`.ai/map/web.md`](../../map/web.md) — раздел «Устройства», `next` формы входа.
+- `AGENTS.md` — строка задачи.

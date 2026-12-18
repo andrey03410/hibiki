@@ -2,7 +2,7 @@
 id: 34
 title: Доступ мобильного приложения
 track: product
-stage: build
+stage: review
 branch: codex/34-mobile-access
 pr:
 started: 2026-12-18
@@ -21,10 +21,13 @@ Hibiki получает вход мобильного приложения [Ougi
 - [x] Продукт — [product.md](product.md)
 - [x] Техника — [tech.md](tech.md)
 - [x] План — [plan.md](plan.md)
-- [ ] Реализация и QG — [verify.md](verify.md)
+- [x] Реализация и QG — [verify.md](verify.md)
 - [ ] Проверка владельцем — автономный режим, без гейта
 - [ ] Влито
 
+Контракт с приложением — [contract.md](contract.md).
+
 ## Хвосты
 
-- нет
+- Ограничение ожидающих входов по IP (сейчас общий предел 5000, как у входа Kaname).
+- Код входа тратится, если Kaname недоступен при обмене (503) — вход начинается заново.
