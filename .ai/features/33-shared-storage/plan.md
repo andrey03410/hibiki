@@ -6,9 +6,9 @@
 
 ## Задачи
 
-- [ ] **1. Контракт.** `kaname.ts` (DTO `storage`, текст), `account-storage.ts`, `app.ts`, `mcp.ts`, `kaname-routes.ts`. Тест `kaname.test.ts`: общий лимит отклоняет файл сверх остатка и пропускает его после освобождения места на соседней площадке, `/api/storage` показывает общий лимит.
-- [ ] **2. Интерфейс.** `StorageSettings.tsx`, `KanameSettings.tsx`.
-- [ ] **3. Знания.** `media.md`, `web.md`.
+- [x] **1. Контракт.** `kaname.ts` (DTO `storage`, текст), `account-storage.ts`, `app.ts`, `mcp.ts`, `kaname-routes.ts`. Тест `kaname.test.ts`: общий лимит отклоняет файл сверх остатка и пропускает его после освобождения места на соседней площадке, `/api/storage` показывает общий лимит.
+- [x] **2. Интерфейс.** `StorageSettings.tsx`, `KanameSettings.tsx`.
+- [x] **3. Знания.** `media.md`, `web.md`.
 
 ## Живые проверки
 

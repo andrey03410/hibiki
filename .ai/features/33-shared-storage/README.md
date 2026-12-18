@@ -2,7 +2,7 @@
 id: 33
 title: Общее хранилище Kaname
 track: product
-stage: build
+stage: review
 branch: codex/33-shared-storage
 pr:
 started: 2026-12-18
@@ -21,7 +21,7 @@ merged:
 - [x] Продукт — [product.md](product.md)
 - [x] Техника — [tech.md](tech.md)
 - [x] План — [plan.md](plan.md)
-- [ ] Реализация и QG — [verify.md](verify.md)
+- [x] Реализация и QG — [verify.md](verify.md)
 - [ ] Проверка владельцем — автономный режим, без гейта
 - [ ] Влито
 
