@@ -2,7 +2,7 @@
 id: 34
 title: Доступ мобильного приложения
 track: product
-stage: tech
+stage: plan
 branch: codex/34-mobile-access
 pr:
 started: 2026-12-18
@@ -19,7 +19,7 @@ Hibiki получает вход мобильного приложения [Ougi
 
 - [x] Бриф — [brief.md](brief.md)
 - [x] Продукт — [product.md](product.md)
-- [ ] Техника — [tech.md](tech.md)
+- [x] Техника — [tech.md](tech.md)
 - [ ] План — [plan.md](plan.md)
 - [ ] Реализация и QG — [verify.md](verify.md)
 - [ ] Проверка владельцем — автономный режим, без гейта
