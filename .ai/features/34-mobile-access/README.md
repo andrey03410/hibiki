@@ -2,11 +2,11 @@
 id: 34
 title: Доступ мобильного приложения
 track: product
-stage: review
+stage: merged
 branch: codex/34-mobile-access
 pr: https://github.com/andrey03410/hibiki/pull/54
 started: 2026-12-18
-merged:
+merged: 2026-12-18
 ---
 
 # 34. Доступ мобильного приложения
@@ -22,8 +22,8 @@ Hibiki получает вход мобильного приложения [Ougi
 - [x] Техника — [tech.md](tech.md)
 - [x] План — [plan.md](plan.md)
 - [x] Реализация и QG — [verify.md](verify.md)
-- [ ] Проверка владельцем — автономный режим, без гейта
-- [ ] Влито
+- [x] Проверка владельцем — автономный режим: приёмка агентом вместе с Ougi 01 на эмуляторах
+- [x] Влито — 18.12.2026, без деплоя
 
 Контракт с приложением — [contract.md](contract.md).
 
