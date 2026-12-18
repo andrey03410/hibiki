@@ -2,11 +2,11 @@
 id: 33
 title: Общее хранилище Kaname
 track: product
-stage: review
+stage: merged
 branch: codex/33-shared-storage
 pr: https://github.com/andrey03410/hibiki/pull/53
 started: 2026-12-18
-merged:
+merged: 2026-12-18
 ---
 
 # 33. Общее хранилище Kaname
@@ -23,7 +23,7 @@ merged:
 - [x] План — [plan.md](plan.md)
 - [x] Реализация и QG — [verify.md](verify.md)
 - [x] Проверка владельцем — автономный режим, без гейта
-- [ ] Влито
+- [x] Влито
 
 ## Хвосты
 
