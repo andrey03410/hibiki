@@ -4,7 +4,7 @@ title: Доступ мобильного приложения
 track: product
 stage: review
 branch: codex/34-mobile-access
-pr:
+pr: https://github.com/andrey03410/hibiki/pull/54
 started: 2026-12-18
 merged:
 ---
