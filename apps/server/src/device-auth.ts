@@ -5,6 +5,8 @@ import type { Db } from "./db";
 import { digest, type AuthService } from "./auth";
 import { HttpError, invariant } from "./errors";
 import { kanameEnabled, ownerAccess } from "./kaname";
+// Approving a device is managing sign-in itself: a browser session only, never a token.
+import { browserSession } from "./request-access";
 
 /**
  * Sign-in of the Ougi mobile app (feature 34, Ougi T03): an OAuth-like code flow with PKCE S256
@@ -110,8 +112,6 @@ export class DeviceLogins {
   }
 }
 
-const browserSession = (request: FastifyRequest) =>
-  Boolean(request.user && !request.headers.authorization && request.cookies.hibiki_session);
 const expired = (reply: FastifyReply) =>
   page(reply, 400, "Вход устарел", ["Вернитесь в приложение Ougi и начните вход заново."]);
 

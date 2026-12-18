@@ -9,7 +9,7 @@ import type { Db } from "./db";
 import { invariant } from "./errors";
 import { jobDto, type LibraryService } from "./library";
 import { listTags } from "./taxonomy";
-import { browserOwner } from "./notes";
+import { personalOwner } from "./request-access";
 import { LibrarySelections } from "./library-selections";
 import { audioClasses } from "@hibiki/contracts";
 import { parseStoredQuality } from "./media-quality";
@@ -681,7 +681,7 @@ export function registerLibraryPages(app: FastifyInstance, db: Db, library: Libr
   }
 
   app.get<{ Querystring: { playlists?: string; since?: string; format?: string } }>("/api/library/overview", async (request, reply) => {
-    const ownerId = browserOwner(request, reply);
+    const ownerId = personalOwner(request, reply);
     const cardsOnly = request.query.playlists === "summary";
     const compact = cardsOnly && request.query.format === "compact";
     const result = await db.$transaction(async tx => {
@@ -705,18 +705,18 @@ export function registerLibraryPages(app: FastifyInstance, db: Db, library: Libr
     return reply.type("application/json").send(json);
   });
   app.post("/api/library/page", (request, reply) => {
-    const ownerId = browserOwner(request, reply);
+    const ownerId = personalOwner(request, reply);
     const input = pageInput.parse(request.body);
     return whileConnected(reply, signal => db.$transaction(tx => select(tx, ownerId, input, false, signal)));
   });
   app.post("/api/library/ids", (request, reply) => {
-    const ownerId = browserOwner(request, reply);
+    const ownerId = personalOwner(request, reply);
     const input = searchInput.parse(request.body);
     return whileConnected(reply, signal => db.$transaction(tx => select(tx, ownerId, input, true, signal)));
   });
   // Browse tiles: the newest YouTube artwork under each source section.
   app.post("/api/library/section-covers", async (request, reply) => {
-    const ownerId = browserOwner(request, reply);
+    const ownerId = personalOwner(request, reply);
     const { ids } = z.object({ ids: z.array(id).max(100) }).parse(request.body);
     if (!ids.length) return { covers: {} };
     const rows = await db.$transaction(tx => tx.$queryRaw<{ tagId: string; externalId: string }[]>`${catalogCte(ownerId)}, picked AS (
@@ -734,7 +734,7 @@ export function registerLibraryPages(app: FastifyInstance, db: Db, library: Libr
     return { covers };
   });
   app.post("/api/library/items", async (request, reply) => {
-    const ownerId = browserOwner(request, reply);
+    const ownerId = personalOwner(request, reply);
     const { ids, verifyShared, picker } = z.object({ ids: z.array(id).max(pageSize), verifyShared: z.boolean().optional(), picker: z.boolean().optional() }).parse(request.body);
     if (picker) {
       const rows = await db.item.findMany({where: {ownerId, id: {in: ids}}, select: {id: true, title: true}});

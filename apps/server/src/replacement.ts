@@ -1,3 +1,4 @@
+import { personalAccess } from "./request-access";
 import { meterStorage, release, requireHeavy, retain } from "./kaname";
 import { acknowledgeFlag, guardExternalUse } from "./external-uses";
 import { randomUUID } from "node:crypto";
@@ -322,7 +323,7 @@ export function registerReplacement(app: FastifyInstance, db: Db, actions: Repla
     z.object({ proposalId: z.string() }).parse(request.params).proposalId;
 
   async function scope(request: FastifyRequest) {
-    invariant(request.user && request.cookies.hibiki_session && !request.headers.authorization,
+    invariant(request.user && personalAccess(request),
       403, "browser_session_required", "Откройте карточку записи в Hibiki");
     const { id: itemId } = z.object({ id: z.string() }).parse(request.params);
     const ownerId = request.user.id;

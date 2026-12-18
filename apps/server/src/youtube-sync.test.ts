@@ -398,6 +398,8 @@ describe("linked YouTube playlists", () => {
     app.addHook("onRequest", async (request) => {
       const id = request.headers["x-test-owner"] as string | undefined;
       request.user = id ? { id, login: id } : null;
+      // A browser session as onRequest of app.ts sees it (feature 34 checks the session cookie).
+      Object.assign(request, { cookies: id ? { hibiki_session: "test" } : {} });
     });
     app.setErrorHandler((error, _request, reply) => {
       reply

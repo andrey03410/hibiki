@@ -1,3 +1,4 @@
+import { personalAccess } from "./request-access";
 import { checkItems, ownerAccess, type Access } from "./kaname";
 import { createHash, randomUUID } from "node:crypto";
 import { playlistDefinitionSchema } from "@hibiki/contracts";
@@ -862,12 +863,8 @@ export class YoutubeSyncService {
 
 function browserOwner(request: FastifyRequest) {
   invariant(request.user, 401, "unauthorized", "Войдите в Hibiki");
-  invariant(
-    !request.headers.authorization?.startsWith("Bearer "),
-    403,
-    "browser_only",
-    "Доступно в интерфейсе Hibiki",
-  );
+  // The site and the Ougi app (device token); agent tokens use the youtube_sync_* MCP tools.
+  invariant(personalAccess(request), 403, "browser_only", "Доступно в интерфейсе Hibiki");
   return request.user.id;
 }
 

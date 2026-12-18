@@ -4,7 +4,7 @@ import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import type { Db } from "./db";
 import { invariant } from "./errors";
-import { browserOwner } from "./notes";
+import { personalOwner } from "./request-access";
 import { collectReferences } from "@hibiki/core";
 import {
   playlistDefinitionSchema,
@@ -617,7 +617,7 @@ export function registerClassification(app: FastifyInstance, db: Db) {
   app.post(
     "/api/classification/preview",
     { bodyLimit: 16 * 1024 * 1024 },
-    (req, rep) => previewClassification(db, browserOwner(req, rep), req.body),
+    (req, rep) => previewClassification(db, personalOwner(req, rep), req.body),
   );
   for (const [action, fn] of [
     ["apply", applyClassification],
@@ -626,12 +626,12 @@ export function registerClassification(app: FastifyInstance, db: Db) {
     app.post("/api/classification/:id/" + action, (req, rep) =>
       fn(
         db,
-        browserOwner(req, rep),
+        personalOwner(req, rep),
         z.object({ id: key }).parse(req.params).id,
       ),
     );
   }
-  app.get("/api/classification/latest", async (req, rep) => latestClassification(db, browserOwner(req, rep)));
+  app.get("/api/classification/latest", async (req, rep) => latestClassification(db, personalOwner(req, rep)));
 }
 
 export async function latestClassification(db: Db, owner: string) {

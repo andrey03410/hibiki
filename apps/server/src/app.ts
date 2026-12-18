@@ -29,7 +29,8 @@ import { exportEstimateSchema } from "./backup-options";
 import { parseZipRange } from "./export-zip";
 import type { Readable } from "node:stream";
 import { artworkQuery, ArtworkService } from "./artwork";
-import { browserOwner, registerNotes } from "./notes";
+import { registerNotes } from "./notes";
+import { browserOnlyOwner, personalAccess, personalOwner } from "./request-access";
 import { registerClassification } from "./classification";
 import { registerLibraryPages, searchLibraryIds } from "./library-pages";
 import { registerReplacement, ReplacementActions } from "./replacement";
@@ -92,8 +93,6 @@ const playlistInput = z
   .strict();
 const idOf = (request: { params: unknown }) =>
   z.object({ id: z.string() }).parse(request.params).id;
-const browserAccess = (request: FastifyRequest) =>
-  Boolean(request.user && !request.headers.authorization && request.cookies.hibiki_session);
 
 export async function createApp(options: { db: Db; storageRoot: string; webRoot?: string }) {
   const { db, storageRoot } = options;
@@ -122,6 +121,7 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
   );
   app.decorateRequest("user", null);
   app.decorateRequest("access", null);
+  app.decorateRequest("tokenKind", null);
   // The parity test compares every site route with the MCP tool registry (parity.ts).
   const routeTable: Array<{ method: string; url: string }> = [];
   app.decorate("routeTable", routeTable);
@@ -188,9 +188,12 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
       return;
     if (["/api/auth/kaname/login", "/api/auth/kaname/callback", "/api/auth/logout"].includes(request.url.split("?")[0])) return;
     const header = request.headers.authorization;
-    request.user = header?.startsWith("Bearer ")
-      ? await auth.userByToken(header.slice(7))
-      : await auth.userBySession(request.cookies.hibiki_session);
+    if (header?.startsWith("Bearer ")) {
+      const owner = await auth.tokenOwner(header.slice(7));
+      request.user = owner?.user ?? null;
+      // A device token (Ougi app) acts as the owner personally, an agent token stays restricted.
+      request.tokenKind = owner?.kind ?? null;
+    } else request.user = await auth.userBySession(request.cookies.hibiki_session);
     if (request.user && kanameEnabled()) {
       const started = performance.now();
       request.access = await ownerAccess(db, request.user.id);
@@ -253,7 +256,7 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
   });
   app.get("/api/library", (request, reply) => {
     reply.header("Cache-Control", "private, no-store");
-    return library.snapshot(request.user!.id, browserAccess(request));
+    return library.snapshot(request.user!.id, personalAccess(request));
   });
   app.get("/api/items", async (request) => {
     const query = z
@@ -268,7 +271,7 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
     const ownerId = request.user!.id;
     const filters = librarySearchSchema.parse({query: query.query, kind: query.kind, tagIds: query.tagId ? [query.tagId] : []});
     return db.$transaction(async tx => {
-      let ids = await searchLibraryIds(tx, ownerId, filters, library, undefined, browserAccess(request));
+      let ids = await searchLibraryIds(tx, ownerId, filters, library, undefined, personalAccess(request));
       if (query.cursor) {
         const index = ids.indexOf(query.cursor);
         invariant(index >= 0, 400, "cursor", "Курсор не найден");
@@ -401,7 +404,7 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
           invariant(!archiveJob, 400, "one_archive", "Загрузите один архив");
           archiveJob = await jobs.create(ownerId, "import", {
             archivePath: tmp,
-          }, browserAccess(request), hold);
+          }, personalAccess(request), hold);
         } else if (target) {
           attached = await attachUploadToItem(db, library, storageRoot, ownerId, tmp, hold, target);
         } else
@@ -446,13 +449,13 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
   app.post("/api/imports/upload", (request) =>
     receiveUpload(request, request.user!.id, true),
   );
-  app.post("/api/imports", (request) => jobs.streamBackups.begin(request.user!.id, browserAccess(request)));
+  app.post("/api/imports", (request) => jobs.streamBackups.begin(request.user!.id, personalAccess(request)));
   await app.register(async imports => {
     imports.addContentTypeParser("application/octet-stream", (_request, payload, done) => done(null, payload));
     for (const url of ["/api/imports/:id/upload", "/api/uploads/:id"]) {
       imports.head(url, async (request, reply) => {
         invariant(request.user, 401, "unauthorized", "Войдите в Hibiki");
-        const status = await jobs.streamBackups.status(request.user.id, idOf(request), browserAccess(request));
+        const status = await jobs.streamBackups.status(request.user.id, idOf(request), personalAccess(request));
         return reply.header("Cache-Control", "private, no-store").header("Upload-Offset", status.offset).code(204).send();
       });
       imports.put(url, async (request, reply) => {
@@ -462,7 +465,7 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
           400, "import_range", "Нужны Content-Range и application/octet-stream");
         const [, start, end, total] = range.map(Number);
         reply.header("Cache-Control", "private, no-store");
-        const result = await jobs.streamBackups.put(request.user.id, idOf(request), browserAccess(request), { start, end, total }, request.body as Readable);
+        const result = await jobs.streamBackups.put(request.user.id, idOf(request), personalAccess(request), { start, end, total }, request.body as Readable);
         if (url === "/api/uploads/:id") s.uploadGrants.delete(idOf(request));
         return result;
       });
@@ -470,7 +473,7 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
   });
   app.post("/api/imports/:id/apply", (request) => {
     const { createPlaylist } = z.strictObject({ createPlaylist: z.boolean().optional() }).parse(request.body ?? {});
-    return jobs.applyImport(request.user!.id, idOf(request), browserAccess(request), createPlaylist);
+    return jobs.applyImport(request.user!.id, idOf(request), personalAccess(request), createPlaylist);
   });
   app.post("/api/uploads/:id", async (request) => {
     const id = idOf(request);
@@ -533,50 +536,50 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
         cards: z.boolean().optional(),
       })
       .parse(request.body);
-    if (input.cards) return library.previewCards(browserOwner(request, reply), input.definition, input.playlistId);
+    if (input.cards) return library.previewCards(personalOwner(request, reply), input.definition, input.playlistId);
     return library.preview(
       request.user!.id,
       input.definition,
       input.playlistId,
-      browserAccess(request),
+      personalAccess(request),
     );
   });
   app.post("/api/playlists", (request) =>
-    library.savePlaylist(request.user!.id, playlistInput.parse(request.body), undefined, browserAccess(request)),
+    library.savePlaylist(request.user!.id, playlistInput.parse(request.body), undefined, personalAccess(request)),
   );
   app.patch("/api/playlists/:id", (request) =>
     library.savePlaylist(
       request.user!.id,
       playlistInput.parse(request.body),
       idOf(request),
-      browserAccess(request),
+      personalAccess(request),
     ),
   );
   app.get("/api/playlists/:id/playback", (request, reply) =>
-    library.playlistPlayback(browserOwner(request, reply), idOf(request)),
+    library.playlistPlayback(personalOwner(request, reply), idOf(request)),
   );
   app.get("/api/playlists/:id", (request, reply) =>
-    library.getPlaylist(browserOwner(request, reply), idOf(request)),
+    library.getPlaylist(personalOwner(request, reply), idOf(request)),
   );
   app.get("/api/playlists/:id/detail", (request, reply) => {
-    const ownerId = browserOwner(request, reply);
+    const ownerId = personalOwner(request, reply);
     const { limit } = z.object({ limit: z.coerce.number().int().positive().default(24) }).parse(request.query);
     return library.playlistDetail(ownerId, idOf(request), true, limit);
   });
   app.post("/api/playlists/:id/rows", (request, reply) => {
-    const ownerId = browserOwner(request, reply);
+    const ownerId = personalOwner(request, reply);
     const { offset, changeToken, validUntil } = z.object({
       offset: z.number().int().nonnegative(), changeToken: z.string().min(1), validUntil: z.number().int().nullable(),
     }).parse(request.body);
     return library.playlistRows(ownerId, idOf(request), offset, changeToken, validUntil);
   });
   app.get("/api/playlists/:id/exclusions", (request, reply) => {
-    const ownerId = browserOwner(request, reply);
+    const ownerId = personalOwner(request, reply);
     const { offset } = z.object({ offset: z.coerce.number().int().nonnegative().default(0) }).parse(request.query);
     return library.playlistExclusions(ownerId, idOf(request), offset);
   });
   app.get("/api/playlists/:id/resolve", (request) =>
-    library.resolve(request.user!.id, idOf(request), browserAccess(request)),
+    library.resolve(request.user!.id, idOf(request), personalAccess(request)),
   );
   app.delete("/api/playlists/:id", async (request) => {
     await library.deletePlaylist(request.user!.id, idOf(request));
@@ -584,7 +587,7 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
   });
   app.get<{ Querystring: {active?: string} }>("/api/jobs", async (request, reply) => {
     reply.header("Cache-Control", "private, no-store");
-    return { jobs: await jobs.list(request.user!.id, browserAccess(request), request.query.active === "1") };
+    return { jobs: await jobs.list(request.user!.id, personalAccess(request), request.query.active === "1") };
   });
   app.post("/api/jobs", (request) => {
     const input = z
@@ -598,17 +601,17 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
         input: z.record(z.string(), z.unknown()).default({}),
       })
       .parse(request.body);
-    return jobs.create(request.user!.id, input.kind, input.input, browserAccess(request));
+    return jobs.create(request.user!.id, input.kind, input.input, personalAccess(request));
   });
   app.get("/api/jobs/:id", (request, reply) => {
     reply.header("Cache-Control", "private, no-store");
-    return jobs.get(request.user!.id, idOf(request), browserAccess(request));
+    return jobs.get(request.user!.id, idOf(request), personalAccess(request));
   });
   app.post("/api/jobs/:id/cancel", (request) =>
-    jobs.cancel(request.user!.id, idOf(request), browserAccess(request)),
+    jobs.cancel(request.user!.id, idOf(request), personalAccess(request)),
   );
   app.post("/api/jobs/:id/retry", (request) =>
-    jobs.retry(request.user!.id, idOf(request), browserAccess(request)),
+    jobs.retry(request.user!.id, idOf(request), personalAccess(request)),
   );
   app.get("/api/exports/estimate", (request) => {
     const query = z.strictObject({
@@ -617,14 +620,14 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
     const { offset, ...input } = exportEstimateSchema.parse({
       ...(query.selection ? JSON.parse(query.selection) : {}), mode: query.mode, offset: query.offset,
     });
-    return jobs.estimateExport(request.user!.id, input, browserAccess(request), offset);
+    return jobs.estimateExport(request.user!.id, input, personalAccess(request), offset);
   });
   app.post("/api/exports/estimate", (request) => {
     const { offset, ...input } = exportEstimateSchema.parse(request.body);
-    return jobs.estimateExport(request.user!.id, input, browserAccess(request), offset);
+    return jobs.estimateExport(request.user!.id, input, personalAccess(request), offset);
   });
   app.get("/api/jobs/:id/download", async (request, reply) => {
-    const download = await jobs.exportDownload(request.user!.id, idOf(request), browserAccess(request));
+    const download = await jobs.exportDownload(request.user!.id, idOf(request), personalAccess(request));
     reply
       .header("Cache-Control", "private, no-store")
       .header("X-Content-Type-Options", "nosniff")
@@ -656,7 +659,7 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
   app.put("/api/settings", async (request, reply) => {
     const patch = z.record(z.string(), z.unknown()).parse(request.body);
     if (Object.hasOwn(patch, "agentPrivateBackups")) {
-      browserOwner(request, reply);
+      personalOwner(request, reply);
       z.boolean().parse(patch.agentPrivateBackups);
     }
     const saved = await library.setSettings(request.user!.id, patch);
@@ -666,18 +669,18 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
   // Tokens are managed only from the browser: a token must not mint, list or revoke tokens
   // (a device token would otherwise get an MCP token; parity exception «tokens»).
   app.get("/api/tokens", async (request, reply) => ({
-    tokens: await auth.listTokens(browserOwner(request, reply)),
+    tokens: await auth.listTokens(browserOnlyOwner(request, reply)),
   }));
   app.post("/api/tokens", (request, reply) =>
     auth.createToken(
-      browserOwner(request, reply),
+      browserOnlyOwner(request, reply),
       z
         .object({ name: z.string().max(100).default("Агент") })
         .parse(request.body).name,
     ),
   );
   app.delete("/api/tokens/:id", async (request, reply) => {
-    await auth.deleteToken(browserOwner(request, reply), idOf(request));
+    await auth.deleteToken(browserOnlyOwner(request, reply), idOf(request));
     return { ok: true };
   });
   for (const audio of [false, true]) {

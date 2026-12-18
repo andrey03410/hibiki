@@ -1,3 +1,4 @@
+import { personalAccess } from "./request-access";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { Readable } from "node:stream";
 import type { ListeningAttempt, ListeningSummary, Prisma } from "@prisma/client";
@@ -516,10 +517,9 @@ export function registerHistory(app: FastifyInstance, db: Db, actions = new Hist
 
 function registerHistoryRoutes(app: FastifyInstance, db: Db, actions: HistoryActions) {
   async function owner(request: FastifyRequest) {
-    invariant(!request.headers.authorization && request.user, 403,
-      "browser_required", "История доступна только в браузере");
-    const session = await app.auth.userBySession(request.cookies.hibiki_session);
-    invariant(session?.id === request.user.id, 403, "browser_required", "Войдите в Hibiki в браузере");
+    // The site and the Ougi app (device token); agent tokens read history through MCP tools.
+    invariant(request.user && personalAccess(request), 403,
+      "browser_required", "История доступна в интерфейсе Hibiki и приложении Ougi");
     return request.user.id;
   }
 
