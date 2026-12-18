@@ -43,6 +43,8 @@ import { AgentCallJournal } from "./agent-calls";
 import { attachUploadToItem, UploadBatches, type UploadTarget } from "./upload-targets";
 import { registerConsumerRoutes } from "./consumer-routes";
 import { acknowledgedQuery } from "./external-uses";
+import { registerDeviceAuth } from "./device-auth";
+import { offlineLibrary } from "./offline-library";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -243,6 +245,11 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
     await auth.logout(request.cookies.hibiki_session);
     reply.clearCookie("hibiki_session", { path: "/" });
     return { ok: true };
+  });
+  registerDeviceAuth(app, db, auth);
+  app.get("/api/offline/library", async (request, reply) => {
+    reply.header("Cache-Control", "private, no-store");
+    return offlineLibrary(db, request.user!.id);
   });
   app.get("/api/library", (request, reply) => {
     reply.header("Cache-Control", "private, no-store");
