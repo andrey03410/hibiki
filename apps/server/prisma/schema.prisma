@@ -56,6 +56,9 @@ model ApiToken {
   id String @id
   name String
   tokenHash String @unique
+  /// "agent" (MCP, created in settings) or "device" (Ougi app sign-in, feature 34; rejected at /mcp).
+  kind String @default("agent")
+  lastUsedAt DateTime?
   userId String
   createdAt DateTime @default(now())
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)

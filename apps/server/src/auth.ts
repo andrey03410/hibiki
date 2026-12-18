@@ -5,7 +5,10 @@ import { HttpError, invariant } from "./errors";
 
 import { env, kanameEnabled, type Access } from "./kaname";
 
-const digest = (value: string) =>
+export type TokenKind = "agent" | "device";
+/** lastUsedAt is informational (settings → devices); one write per token per window keeps requests cheap. */
+const lastUsedWindowMs = 10 * 60_000;
+export const digest = (value: string) =>
   createHash("sha256").update(value).digest("hex");
 function seedTags() {
   return [
@@ -106,38 +109,53 @@ export class AuthService {
         where: { tokenHash: digest(secret) },
       });
   }
-  async createToken(userId: string, name: string) {
+  async createToken(userId: string, name: string, kind: TokenKind = "agent") {
     const token = `hib_${randomBytes(32).toString("base64url")}`;
     const row = await this.db.apiToken.create({
       data: {
         id: randomUUID(),
         userId,
         kaname: kanameEnabled(),
-        name: name.trim().slice(0, 100) || "Агент",
+        kind,
+        name: name.trim().slice(0, 100) || (kind === "device" ? "Ougi" : "Агент"),
         tokenHash: digest(token),
       },
     });
     return {
       id: row.id,
       name: row.name,
+      kind,
       token,
       createdAt: row.createdAt.toISOString(),
     };
   }
-  async userByToken(secret?: string) {
+  /** Owner, id and kind of a personal token; refreshes lastUsedAt at most once per window. */
+  async tokenOwner(secret?: string) {
     if (!secret || !secret.startsWith("hib_")) return null;
     const row = await this.db.apiToken.findUnique({
       where: { tokenHash: digest(secret) },
       include: { user: true },
     });
-    return row && row.kaname === kanameEnabled() ? { id: row.user.id, login: row.user.login } : null;
+    if (!row || row.kaname !== kanameEnabled()) return null;
+    const now = Date.now();
+    if (!row.lastUsedAt || now - row.lastUsedAt.getTime() > lastUsedWindowMs)
+      await this.db.apiToken.updateMany({ where: { id: row.id }, data: { lastUsedAt: new Date(now) } });
+    return {
+      tokenId: row.id,
+      kind: (row.kind === "device" ? "device" : "agent") as TokenKind,
+      user: { id: row.user.id, login: row.user.login },
+    };
+  }
+  async userByToken(secret?: string) {
+    return (await this.tokenOwner(secret))?.user ?? null;
   }
   async listTokens(userId: string) {
-    return this.db.apiToken.findMany({
+    const rows = await this.db.apiToken.findMany({
       where: { userId },
-      select: { id: true, name: true, createdAt: true },
+      select: { id: true, name: true, kind: true, createdAt: true, lastUsedAt: true },
       orderBy: { createdAt: "desc" },
     });
+    return rows.map(row => ({ ...row, kind: (row.kind === "device" ? "device" : "agent") as TokenKind }));
   }
   async deleteToken(userId: string, id: string) {
     await this.db.apiToken.deleteMany({ where: { id, userId } });

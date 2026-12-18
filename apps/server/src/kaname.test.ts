@@ -393,3 +393,30 @@ it("shows the shared Kaname pool and enforces the budget Kaname leaves for Hibik
     expect((await f.app.inject({ url: "/api/storage", headers: f.alice })).json()).toMatchObject({ limitBytes: null, sharedPoolBytes: null });
   } finally { await f.close(); }
 });
+
+it("signs the Ougi app in through Kaname and applies central access to its token", async () => {
+  const f = await fixture();
+  try {
+    const { s256 } = await import("./device-auth");
+    const verifier = "v".repeat(43) + randomUUID().replaceAll("-", "");
+    const start = () => f.app.inject({ url: "/api/auth/device?" + new URLSearchParams({ challenge: s256(verifier), state: "st", name: "iPhone" }) });
+    const pending = (await start()).headers.location!;
+    const anonymous = await f.app.inject({ url: pending });
+    expect(anonymous.headers.location).toBe("/api/auth/kaname/login?next=" + encodeURIComponent(pending));
+    const back = new URL((await f.app.inject({ url: pending, headers: f.alice })).headers.location!);
+    const exchange = await f.app.inject({ method: "POST", url: "/api/auth/device/token", payload: { code: back.searchParams.get("code"), verifier } });
+    expect(exchange.json().user.login).toBe("alice");
+    const device = { authorization: "Bearer " + exchange.json().token };
+    expect((await f.app.inject({ url: "/api/offline/library", headers: device })).statusCode).toBe(200);
+    expect((await f.db.apiToken.findFirstOrThrow({ where: { kind: "device" } })).kaname).toBe(true);
+    // A suspension in Kaname closes the device like the site and MCP.
+    f.grants.delete("alice");
+    expect((await f.app.inject({ url: "/api/offline/library", headers: device })).statusCode).toBe(403);
+    // A code issued before the suspension is not exchanged after it.
+    f.grants.set("alice", { role: "user", login: "alice", items: 50, storageBytes: 1_000_000_000 });
+    const second = new URL((await f.app.inject({ url: (await start()).headers.location!, headers: f.alice })).headers.location!);
+    f.grants.delete("alice");
+    expect((await f.app.inject({ method: "POST", url: "/api/auth/device/token",
+      payload: { code: second.searchParams.get("code"), verifier } })).statusCode).toBe(403);
+  } finally { await f.close(); }
+});
