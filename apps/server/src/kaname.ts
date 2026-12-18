@@ -239,7 +239,7 @@ export async function reserveOutput(db: Db, ownerId: string, estimate: number, a
     await lockStorage(tx);
     const limit = access?.limits.storageBytes;
     const bytes = limit == null ? estimate : Math.min(estimate,limit - await mediaBytes(tx,ownerId) - await heldBytes(tx,ownerId,false));
-    invariant(bytes > 0,413,"kaname_storage_quota","Недостаточно места для дорожки");
+    invariant(bytes > 0,413,"kaname_storage_quota","Недостаточно места в общем хранилище для дорожки");
     await tx.kanameStorage.update({where:{id,ownerId},data:{bytes:{increment:BigInt(bytes)}}});
     return bytes;
   });
