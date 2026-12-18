@@ -36,13 +36,14 @@ async function fixture() {
     ["bob", { role: "admin", login: "bob", items: null as number | null, storageBytes: 1_000_000_000 }],
     ["owner", { role: "overlord", login: "andrey", items: null as number | null, storageBytes: 1_000_000_000 }],
   ]);
+  const shared = new Map<string, { poolBytes: number | null; usedBytes: number; byService: Record<string, number>; unreported: string[] }>();
   vi.stubGlobal("fetch", vi.fn(async (url: URL, init: RequestInit) => {
     expect(new Headers(init.headers).get("authorization")).toBe("Bearer " + process.env.KANAME_SERVICE_TOKEN);
     const subject = url.pathname.split("/").at(-1)!;
     const grant = grants.get(subject);
     if (!grant) return new Response(null, { status: 403 });
     return Response.json({ service: "hibiki", subject, login: grant.login, role: grant.role, limits: grant,
-      permissions: { heavy: grant.role === "overlord" } });
+      permissions: { heavy: grant.role === "overlord" }, ...(shared.get(subject) ? { storage: shared.get(subject) } : {}) });
   }));
   const app = await createApp({ db: ctx.db, storageRoot: ctx.root });
   const auth = new AuthService(ctx.db);
@@ -50,7 +51,7 @@ async function fixture() {
   await bindSubject(ctx.db, ctx.otherUserId, "bob");
   const alice = { cookie: "hibiki_session=" + await auth.createSession(ctx.userId, true) };
   const bob = { cookie: "hibiki_session=" + await auth.createSession(ctx.otherUserId, true) };
-  return { ...ctx, grants, app, auth, alice, bob,
+  return { ...ctx, grants, shared, app, auth, alice, bob,
     async close() { await app.close(); await ctx.close(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); } };
 }
 
@@ -363,5 +364,32 @@ it("streams media at full speed only to the site owner", async () => {
     expect(await timed(f.userId, f.alice)).toBeGreaterThan(700);
     expect(await timed(f.otherUserId, f.bob)).toBeGreaterThan(700);
     expect(await timed("owner-id", owner)).toBeLessThan(400);
+  } finally { await f.close(); }
+});
+
+it("shows the shared Kaname pool and enforces the budget Kaname leaves for Hibiki", async () => {
+  const f = await fixture();
+  try {
+    const data = wav();
+    const file = path.join(f.root, "shared.wav");
+    await writeFile(file, data);
+    // Kaname 06: the pool is 5 GB and Douga already holds all but one byte less than the file.
+    const pool = 5_000_000_000, douga = pool - data.length + 1;
+    f.shared.set("alice", { poolBytes: pool, usedBytes: douga, byService: { douga, hibiki: 0, asobiba: 0, tsudoi: 0 }, unreported: [] });
+    f.grants.get("alice")!.storageBytes = pool - douga;
+    await expect(f.library.importLocal(f.userId, file, { title: "Shared" })).rejects.toMatchObject({
+      code: "kaname_storage_quota", message: "Недостаточно места в общем хранилище",
+    });
+    const info = (await f.app.inject({ url: "/api/storage", headers: f.alice })).json();
+    expect(info).toMatchObject({ limitBytes: data.length - 1, sharedPoolBytes: pool, otherSitesBytes: douga, mediaBytes: 0 });
+    f.shared.get("alice")!.byService.douga = douga - 1;
+    f.shared.get("alice")!.usedBytes = douga - 1;
+    f.grants.get("alice")!.storageBytes = pool - douga + 1;
+    await f.library.importLocal(f.userId, file, { title: "Shared" });
+    const account = (await f.app.inject({ url: "/api/kaname/account", headers: f.alice })).json();
+    expect(account.storage).toMatchObject({ poolBytes: pool, usedBytes: douga - 1 });
+    f.shared.set("alice", { poolBytes: null, usedBytes: 0, byService: {}, unreported: [] });
+    f.grants.get("alice")!.storageBytes = null as unknown as number;
+    expect((await f.app.inject({ url: "/api/storage", headers: f.alice })).json()).toMatchObject({ limitBytes: null, sharedPoolBytes: null });
   } finally { await f.close(); }
 });

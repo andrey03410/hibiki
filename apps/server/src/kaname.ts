@@ -15,12 +15,19 @@ export function env(name: string) {
   invariant(value, 503, "kaname_configuration", "Не настроено подключение Kaname");
   return value;
 }
-const limit = z.number().int().nonnegative().safe().nullable();
+const bytes = z.number().int().nonnegative().safe();
+const limit = bytes.nullable();
+/** Kaname 06: one storage pool per account for all sites; limits.storageBytes is the pool minus the other sites. */
+const sharedStorage = z.object({
+  poolBytes: limit, usedBytes: bytes,
+  byService: z.record(z.string(), bytes), unreported: z.array(z.string()),
+});
 const accessDto = z.object({
   service: z.literal("hibiki"), subject: z.string().min(1), login: z.string().min(1).max(128),
   role: z.enum(["overlord", "admin", "user"]),
   limits: z.object({ storageBytes: limit, items: limit }),
   permissions: z.object({ heavy: z.boolean() }),
+  storage: sharedStorage.optional(),
 });
 export type Access = z.infer<typeof accessDto>;
 export function reportAuthorized(header?: string) {
@@ -250,7 +257,7 @@ export async function reserve(db: Db, ownerId: string, bytes: number, access: Ac
     await lockStorage(tx);
     const limit = access?.limits.storageBytes;
     const available = limit == null ? undefined : limit - await mediaBytes(tx, ownerId) - await heldBytes(tx, ownerId, false);
-    invariant(bytes === 0 || available === undefined || bytes <= available, 413, "kaname_storage_quota", "Недостаточно места в Hibiki");
+    invariant(bytes === 0 || available === undefined || bytes <= available, 413, "kaname_storage_quota", "Недостаточно места в общем хранилище");
     const row = await tx.kanameStorage.findUnique({ where: { id } });
     invariant(!row || row.ownerId === ownerId, 409, "storage_owner", "Резерв принадлежит другому аккаунту");
     const paths = new Set<string>(JSON.parse(row?.workPaths ?? "[]"));

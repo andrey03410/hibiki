@@ -1,6 +1,6 @@
 import { exportInputFields, exportEstimateSchema } from "./backup-options";
 import { accountStorage } from "./account-storage";
-import { kanameEnabled, markActivity, ownerAccess, requireHeavy, withCachedAccess } from "./kaname";
+import { kanameEnabled, markActivity, ownerAccess, requireHeavy, withCachedAccess, type Access } from "./kaname";
 import { batchSize } from "./agent-calls";
 import {
   MAX_MEDIA_UPLOAD_BYTES,
@@ -88,7 +88,7 @@ export function registerMcp(app: FastifyInstance, services: Services) {
     if (access) {
       if ((request.body as { method?: string })?.method === "tools/call") await markActivity(services.db, user.id);
     }
-    const server = buildMcp(user.id, services, pages, access?.limits.storageBytes ?? null);
+    const server = buildMcp(user.id, services, pages, access);
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
@@ -112,7 +112,7 @@ export function registerMcp(app: FastifyInstance, services: Services) {
     });
 }
 
-export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages(), limitBytes: number | null = null) {
+export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages(), access: Access | null = null) {
   const server = new McpServer(
     { name: "hibiki", version: "0.1.0" },
     { instructions },
@@ -955,9 +955,9 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
   );
   tool(
     "storage_usage",
-    "Размер медиа, архивов, временных резервов и объём доступной очистки своего аккаунта в байтах",
+    "Размер медиа, архивов, временных резервов и объём доступной очистки своего аккаунта в байтах. sharedPoolBytes — общий лимит на все площадки, otherSitesBytes — занято на других площадках, limitBytes — сколько всего может занимать Hibiki",
     {},
-    () => accountStorage(s.jobs, ownerId, limitBytes),
+    () => accountStorage(s.jobs, ownerId, access),
     true,
   );
   tool(
