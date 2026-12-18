@@ -73,7 +73,7 @@ export function registerKaname(app: FastifyInstance, db: Db, auth: AuthService,
     return usage(db, account?.id);
   });
   app.get("/api/kaname/account", async (req) => ({
-    role: req.access!.role, limits: req.access!.limits, usage: await usage(db, req.user!.id), portal: env("KANAME_PUBLIC_URL"),
+    role: req.access!.role, limits: req.access!.limits, storage: req.access!.storage, usage: await usage(db, req.user!.id), portal: env("KANAME_PUBLIC_URL"),
   }));
   function admin(req: FastifyRequest) {
     invariant(req.access?.role === "admin" || req.access?.role === "overlord", 403, "forbidden", "Требуются права администратора Hibiki");

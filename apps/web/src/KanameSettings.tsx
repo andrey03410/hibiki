@@ -4,6 +4,7 @@ import { api } from "./api";
 type Account = {
   role: "user" | "admin" | "overlord";
   limits: { storageBytes: number | null; items: number | null };
+  storage?: { poolBytes: number | null; usedBytes: number; byService: Record<string, number> };
   usage: { storageBytes: number; counts: { items: number } };
   portal: string;
 };
@@ -37,7 +38,9 @@ export function KanameSettings({ userId, adminPage = false }: { userId: string; 
     {account && <>
       <p>{roleNames[account.role]} Hibiki</p>
       <p>Записи: {account.usage.counts.items}{account.limits.items === null ? " · без ограничения" : " из " + account.limits.items}</p>
-      {adminPage && <p>Хранилище: {formatGB(account.usage.storageBytes)}{account.limits.storageBytes === null ? " · без ограничения" : " из " + formatGB(account.limits.storageBytes)}</p>}
+      {adminPage && <p>Хранилище: {formatGB(account.usage.storageBytes)} в Hibiki{account.storage
+        ? " · всего " + formatGB(account.usage.storageBytes + Math.max(0, account.storage.usedBytes - (account.storage.byService.hibiki ?? 0))) + (account.storage.poolBytes === null ? " · без ограничения" : " из " + formatGB(account.storage.poolBytes) + " общего хранилища")
+        : account.limits.storageBytes === null ? " · без ограничения" : " из " + formatGB(account.limits.storageBytes)}</p>}
       <a href={account.portal}>Личный кабинет Kaname ↗</a>
     </>}
     {admin && <details open={adminPage || undefined}><summary>Управление Hibiki</summary>

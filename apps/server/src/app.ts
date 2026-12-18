@@ -430,7 +430,7 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
   );
   app.get("/api/storage", (request, reply) => {
     reply.header("Cache-Control", "private, no-store");
-    return accountStorage(jobs, request.user!.id, request.access?.limits.storageBytes ?? null);
+    return accountStorage(jobs, request.user!.id, request.access ?? null);
   });
   app.post("/api/storage/cleanup", (request) => {
     z.object({ confirm: z.literal(true) }).strict().parse(request.body);

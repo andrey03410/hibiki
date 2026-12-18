@@ -11,6 +11,8 @@ type StorageUsage = {
   otherBytes: number;
   temporaryBytes: number;
   limitBytes: number | null;
+  sharedPoolBytes: number | null;
+  otherSitesBytes: number;
   cleanable: { count: number; bytes: number };
 };
 type CleanupResult = StorageUsage["cleanable"] & { failedCount: number };
@@ -100,7 +102,10 @@ export function StorageSettings() {
             <div><dt>Архивы экспортов</dt><dd>{formatBytes(usage.exportBytes)}</dd></div>
             <div><dt>Прочие файлы</dt><dd>{formatBytes(usage.otherBytes)}</dd></div>
             <div className="storage-usage-total"><dt>Временно зарезервировано</dt><dd>{formatBytes(usage.temporaryBytes)}</dd></div>
-            <div><dt>Лимит аккаунта</dt><dd>{usage.limitBytes === null ? "Без лимита" : formatBytes(usage.limitBytes)}</dd></div>
+            <div><dt>Общее хранилище всех сервисов</dt><dd>{usage.sharedPoolBytes === null ? "Без лимита" : formatBytes(usage.sharedPoolBytes)}</dd></div>
+            {usage.otherSitesBytes > 0 && (
+              <div><dt>Занято в других сервисах</dt><dd>{formatBytes(usage.otherSitesBytes)}</dd></div>
+            )}
             {usage.limitBytes !== null && (
               <div className="storage-usage-total">
                 <dt>Доступно для загрузки</dt>
