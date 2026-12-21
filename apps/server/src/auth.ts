@@ -3,7 +3,7 @@ import bcrypt from "bcryptjs";
 import type { Db } from "./db";
 import { HttpError, invariant } from "./errors";
 
-import { env, kanameEnabled, type Access } from "./kaname";
+import { centralAccess, env, kanameEnabled, type Access } from "./kaname";
 
 export type TokenKind = "agent" | "device";
 /** lastUsedAt is informational (settings → devices); one write per token per window keeps requests cheap. */
@@ -81,6 +81,15 @@ export class AuthService {
       return tx.user.create({ data: { id: randomUUID(), login, passwordHash: "federated", ...identity,
         tags: { create: seedTags().map(tag => ({ ...tag, id: randomUUID() })) } } });
     });
+  }
+  /**
+   * Profile of a Kaname subject on its sign-in: the site callback and the first request with an app
+   * token (feature 35) take the same path — central access, then the profile is found or created.
+   */
+  async signInSubject(subject: string) {
+    const user = await this.federatedUser(await centralAccess(subject));
+    invariant(!user.suspended, 403, "kaname_denied", "Доступ к Hibiki закрыт");
+    return user;
   }
   async createSession(userId: string, kaname = false) {
     const token = randomBytes(32).toString("base64url");

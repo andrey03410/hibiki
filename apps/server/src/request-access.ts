@@ -4,8 +4,11 @@ import { invariant } from "./errors";
 
 declare module "fastify" {
   interface FastifyRequest {
-    /** Kind of the personal token of a Bearer request; null for a browser session (set in onRequest). */
-    tokenKind: TokenKind | null;
+    /**
+     * Credential of a Bearer request (set in onRequest): a personal token of Hibiki by its kind or
+     * "app", the Kaname access token of the Ougi app (feature 35); null for a browser session.
+     */
+    tokenKind: TokenKind | "app" | null;
   }
 }
 
@@ -18,7 +21,7 @@ export const browserSession = (request: FastifyRequest) =>
  * Agent (MCP) tokens stay restricted: browser-only jobs, notes, history and the like are hidden from them.
  */
 export const personalAccess = (request: FastifyRequest) =>
-  browserSession(request) || Boolean(request.user && request.tokenKind === "device");
+  browserSession(request) || Boolean(request.user && (request.tokenKind === "device" || request.tokenKind === "app"));
 
 /** Owner id of a personal request (site or Ougi app); an agent token gets 403. */
 export function personalOwner(request: FastifyRequest, reply?: FastifyReply) {

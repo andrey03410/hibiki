@@ -63,9 +63,7 @@ export function registerKaname(app: FastifyInstance, db: Db, auth: AuthService,
     }).catch(() => { throw new HttpError(401, "oidc_failed", "Не удалось подтвердить вход"); });
     const subject = tokens.claims()?.sub;
     invariant(subject, 401, "oidc_subject", "Не удалось подтвердить профиль");
-    const access = await centralAccess(subject);
-    const user = await auth.federatedUser(access);
-    invariant(!user.suspended, 403, "kaname_denied", "Доступ к Hibiki закрыт");
+    const user = await auth.signInSubject(subject);
     await setSession(reply, user.id, true);
     await markActivity(db, user.id);
     return reply.redirect(attempt.next);
