@@ -2,7 +2,7 @@
 id: 35
 title: Вход приложения через Kaname
 track: product
-stage: build
+stage: review
 branch: codex/35-kaname-app-tokens
 pr:
 started: 2026-12-21
@@ -23,6 +23,6 @@ merged:
 - [x] Продукт — в брифе и [продукте Ougi 02](https://github.com/andrey03410/ougi/tree/main/.ai/features/02-kaname-updates/product.md)
 - [x] Техника — [tech.md](tech.md)
 - [x] План — [plan.md](plan.md)
-- [ ] Реализация и QG — [verify.md](verify.md)
+- [x] Реализация и QG — [verify.md](verify.md)
 - [ ] Проверка владельцем (автономный режим)
 - [ ] Влито
