@@ -12,7 +12,6 @@ export const PARITY_EXCEPTIONS = {
   player: "Состояние плеера вкладки: громкость, очередь, позиция и запись прослушивания. Агент не слушает.",
   stream: "Потоковая отдача звука, видео и обложек плееру. Файлы целиком агент получает через library_export.",
   admin: "Администрирование Kaname (/admin).",
-  device: "Вход и выход мобильного приложения Ougi: одноразовый код с PKCE и токен устройства. Агент работает по своему токену.",
   offline: "Синхронизация скачанного в мобильном приложении; агенту нечего скачивать на устройство (владелец согласовал 18.12.2026, Ougi В12).",
 } as const;
 
@@ -24,11 +23,6 @@ export const PARITY: Record<string, ParityEntry> = {
   "POST /api/auth/logout": exception("account"),
   "POST /api/auth/register": exception("account"),
   "GET /api/me": tools("capabilities"),
-  "GET /api/auth/device": exception("device"),
-  "GET /api/auth/device/:id": exception("device"),
-  "POST /api/auth/device/:id": exception("device"),
-  "POST /api/auth/device/token": exception("device"),
-  "POST /api/auth/device/logout": exception("device"),
   "GET /api/offline/library": exception("offline"),
   "GET /api/tokens": exception("tokens"),
   "POST /api/tokens": exception("tokens"),

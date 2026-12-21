@@ -138,3 +138,20 @@ it("treats a JWT as an unknown token without Kaname", async () => {
     expect(refused.json().error.code).toBe("unauthorized");
   } finally { await local.close(); await ctx.close(); }
 });
+
+it("no longer serves the device sign-in of feature 34", async () => {
+  const id = "a".repeat(43);
+  const session = { cookie: "hibiki_session=" + await f.auth.createSession(f.userId, true) };
+  const routes: Array<["GET" | "POST", string]> = [
+    ["GET", "/api/auth/device?challenge=" + "c".repeat(43) + "&state=s"],
+    ["GET", `/api/auth/device/${id}`],
+    ["POST", `/api/auth/device/${id}`],
+    ["POST", "/api/auth/device/token"],
+    ["POST", "/api/auth/device/logout"],
+  ];
+  for (const [method, url] of routes)
+    expect((await f.app.inject({ method, url, headers: session, payload: method === "POST" ? {} : undefined })).statusCode, `${method} ${url}`).toBe(404);
+  // The Kaname sign-in no longer returns to a pending device request.
+  expect((await f.app.inject({ url: "/api/auth/kaname/login?next=" + encodeURIComponent(`/api/auth/device/${id}`) })).statusCode).toBe(400);
+  expect(f.app.routeTable.filter(route => route.url.startsWith("/api/auth/device"))).toEqual([]);
+});

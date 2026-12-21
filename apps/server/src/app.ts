@@ -45,7 +45,6 @@ import { AgentCallJournal } from "./agent-calls";
 import { attachUploadToItem, UploadBatches, type UploadTarget } from "./upload-targets";
 import { registerConsumerRoutes } from "./consumer-routes";
 import { acknowledgedQuery } from "./external-uses";
-import { registerDeviceAuth } from "./device-auth";
 import { offlineLibrary } from "./offline-library";
 
 declare module "fastify" {
@@ -200,10 +199,9 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
         });
         request.tokenKind = "app";
       } else {
-        const owner = await auth.tokenOwner(secret);
-        request.user = owner?.user ?? null;
-        // A device token (Ougi app) acts as the owner personally, an agent token stays restricted.
-        request.tokenKind = owner?.kind ?? null;
+        // A personal token of the agent (hib_…) keeps its restricted access outside MCP.
+        request.user = await auth.userByToken(secret);
+        request.tokenKind = request.user ? "agent" : null;
       }
     } else request.user = await auth.userBySession(request.cookies.hibiki_session);
     if (request.user && kanameEnabled()) {
@@ -265,7 +263,6 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
     reply.clearCookie("hibiki_session", { path: "/" });
     return { ok: true };
   });
-  registerDeviceAuth(app, db, auth);
   app.get("/api/offline/library", async (request, reply) => {
     reply.header("Cache-Control", "private, no-store");
     return offlineLibrary(db, request.user!.id);
@@ -683,7 +680,7 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
       ? Object.fromEntries(Object.keys(patch).map(key => [key, saved[key]])) : saved;
   });
   // Tokens are managed only from the browser: a token must not mint, list or revoke tokens
-  // (a device token would otherwise get an MCP token; parity exception «tokens»).
+  // (the Ougi app would otherwise get an MCP token; parity exception «tokens»).
   app.get("/api/tokens", async (request, reply) => ({
     tokens: await auth.listTokens(browserOnlyOwner(request, reply)),
   }));

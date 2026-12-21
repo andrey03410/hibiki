@@ -39,6 +39,6 @@ it("maps every site route to an MCP tool or a named exception", async () => {
   expect([...named].filter(tool => !registered.has(tool)), "Registry names a missing MCP tool").toEqual([]);
   const capabilities = await client.callTool({ name: "capabilities", arguments: { includeCatalog: false } });
   const parity = JSON.parse((capabilities.content as { text: string }[])[0].text).parity;
-  expect(parity.exceptions.map((entry: { name: string }) => entry.name)).toEqual(["account", "tokens", "player", "stream", "admin", "device", "offline"]);
+  expect(parity.exceptions.map((entry: { name: string }) => entry.name)).toEqual(["account", "tokens", "player", "stream", "admin", "offline"]);
   await client.close();
 });

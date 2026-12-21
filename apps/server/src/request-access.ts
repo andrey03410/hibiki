@@ -1,14 +1,13 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
-import type { TokenKind } from "./auth";
 import { invariant } from "./errors";
 
 declare module "fastify" {
   interface FastifyRequest {
     /**
-     * Credential of a Bearer request (set in onRequest): a personal token of Hibiki by its kind or
-     * "app", the Kaname access token of the Ougi app (feature 35); null for a browser session.
+     * Credential of a Bearer request (set in onRequest): "agent" — a personal MCP token (hib_…),
+     * "app" — the Kaname access token of the Ougi app (feature 35); null for a browser session.
      */
-    tokenKind: TokenKind | "app" | null;
+    tokenKind: "agent" | "app" | null;
   }
 }
 
@@ -17,11 +16,11 @@ export const browserSession = (request: FastifyRequest) =>
   Boolean(request.user && !request.headers.authorization && request.cookies?.hibiki_session);
 
 /**
- * The owner personally: a browser session or the Ougi app with its device token (feature 34).
+ * The owner personally: a browser session or the Ougi app with its Kaname token (features 34, 35).
  * Agent (MCP) tokens stay restricted: browser-only jobs, notes, history and the like are hidden from them.
  */
 export const personalAccess = (request: FastifyRequest) =>
-  browserSession(request) || Boolean(request.user && (request.tokenKind === "device" || request.tokenKind === "app"));
+  browserSession(request) || Boolean(request.user && request.tokenKind === "app");
 
 /** Owner id of a personal request (site or Ougi app); an agent token gets 403. */
 export function personalOwner(request: FastifyRequest, reply?: FastifyReply) {
@@ -33,7 +32,7 @@ export function personalOwner(request: FastifyRequest, reply?: FastifyReply) {
 
 /**
  * Owner id of a browser session only. Managing sign-in itself stays in the browser: issuing and
- * revoking tokens and approving a device (a token must not mint tokens).
+ * revoking tokens (a token must not mint tokens).
  */
 export function browserOnlyOwner(request: FastifyRequest, reply?: FastifyReply) {
   reply?.header("Cache-Control", "private, no-store");

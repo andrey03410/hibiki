@@ -863,7 +863,7 @@ export class YoutubeSyncService {
 
 function browserOwner(request: FastifyRequest) {
   invariant(request.user, 401, "unauthorized", "Войдите в Hibiki");
-  // The site and the Ougi app (device token); agent tokens use the youtube_sync_* MCP tools.
+  // The site and the Ougi app (Kaname app token); agent tokens use the youtube_sync_* MCP tools.
   invariant(personalAccess(request), 403, "browser_only", "Доступно в интерфейсе Hibiki");
   return request.user.id;
 }

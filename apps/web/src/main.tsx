@@ -107,7 +107,6 @@ import { SharedItemStatus, useSavedSharedPlaylists } from "./LibrarySharing";
 import { ExternalUsesPanel, ExternalUseWarning } from "./ExternalUseGuard";
 import { acknowledgedPath, externalUseBadge, externalUseItems, itemExternalUses, sourceExternalUses, type ExternalUseItem } from "./external-use";
 import { issueShare, kanameLoginHref } from "./sharing-model";
-import { deviceLoginNext } from "./device-login";
 import { overviewInterval, activeJobsInterval, pollWhileVisible } from "./use-sharing-request";
 import { YoutubeSyncNotifications } from "./YoutubeNotifications";
 import { useHistoryRevision } from "./history-events.ts";
@@ -208,7 +207,7 @@ function Auth({
               ? "Создайте личную медиатеку на этом устройстве."
               : "Войдите, чтобы продолжить с того же места."}
           </p>
-          {kaname ? <a className="primary" href={kanameLoginHref(deviceLoginNext(location.search) ?? location.pathname)}>Войти через Kaname <ArrowUpRight size={17} /></a> : <form onSubmit={submit}>
+          {kaname ? <a className="primary" href={kanameLoginHref(location.pathname)}>Войти через Kaname <ArrowUpRight size={17} /></a> : <form onSubmit={submit}>
             <label>
               Логин
               <input
@@ -272,16 +271,8 @@ function App() {
     [setup, setSetup] = useState(false),
     [kaname, setKaname] = useState(false),
     [loading, setLoading] = useState(true),
-    [toApp, setToApp] = useState(false),
     [loadError, setLoadError] = useState("");
   function enter(user: UserDto | null) {
-    // Sign-in started by the Ougi app: once there is a session, the server asks to allow the device.
-    const next = user && deviceLoginNext(location.search);
-    if (next) {
-      setToApp(true);
-      window.location.assign(next);
-      return;
-    }
     setWorkspaceOwner(user?.id);
     setUser(user);
   }
@@ -302,14 +293,6 @@ function App() {
   useEffect(() => {
     void check();
   }, []);
-  if (toApp)
-    return (
-      <div className="boot">
-        <AudioLines size={40} />
-        <span>Открываем вход в приложение Ougi…</span>
-        <LoaderCircle className="spin" size={22} />
-      </div>
-    );
   if (loading)
     return (
       <div className="boot">

@@ -6,13 +6,10 @@ import { type Access, centralAccess, env, kanameEnabled, markActivity, reportAut
 import { HttpError, invariant } from "./errors";
 import type { Db } from "./db";
 import type { AuthService } from "./auth";
-import { DEVICE_NEXT } from "./device-auth";
-/** Where the Kaname callback may return: fixed site pages, a share link or a pending Ougi sign-in. */
-export const kanameNext = z.union([
+/** Where the Kaname callback may return: fixed site pages or a share link. */
+const kanameNext = z.union([
   z.enum(["/", "/admin", "/settings"]),
   z.string().regex(/^\/share\/[A-Za-z0-9_-]{43}$/),
-  // Sign-in of the Ougi app returns to its pending request (feature 34).
-  z.string().regex(DEVICE_NEXT),
 ]).default("/");
 declare module "fastify" {
   interface FastifyRequest { access: Access | null }
