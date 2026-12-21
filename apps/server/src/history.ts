@@ -517,7 +517,7 @@ export function registerHistory(app: FastifyInstance, db: Db, actions = new Hist
 
 function registerHistoryRoutes(app: FastifyInstance, db: Db, actions: HistoryActions) {
   async function owner(request: FastifyRequest) {
-    // The site and the Ougi app (device token); agent tokens read history through MCP tools.
+    // The site and the Ougi app (Kaname app token); agent tokens read history through MCP tools.
     invariant(request.user && personalAccess(request), 403,
       "browser_required", "История доступна в интерфейсе Hibiki и приложении Ougi");
     return request.user.id;

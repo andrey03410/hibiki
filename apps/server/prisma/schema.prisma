@@ -56,7 +56,8 @@ model ApiToken {
   id String @id
   name String
   tokenHash String @unique
-  /// "agent" (MCP, created in settings) or "device" (Ougi app sign-in, feature 34; rejected at /mcp).
+  /// Unused since feature 35 (device tokens removed). Kept one release so the previous image can be
+  /// started again on this database; drop together with lastUsedAt in a later task.
   kind String @default("agent")
   lastUsedAt DateTime?
   userId String

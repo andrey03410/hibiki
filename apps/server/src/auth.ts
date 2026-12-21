@@ -3,11 +3,8 @@ import bcrypt from "bcryptjs";
 import type { Db } from "./db";
 import { HttpError, invariant } from "./errors";
 
-import { env, kanameEnabled, type Access } from "./kaname";
+import { centralAccess, env, kanameEnabled, type Access } from "./kaname";
 
-export type TokenKind = "agent" | "device";
-/** lastUsedAt is informational (settings → devices); one write per token per window keeps requests cheap. */
-const lastUsedWindowMs = 10 * 60_000;
 export const digest = (value: string) =>
   createHash("sha256").update(value).digest("hex");
 function seedTags() {
@@ -82,6 +79,15 @@ export class AuthService {
         tags: { create: seedTags().map(tag => ({ ...tag, id: randomUUID() })) } } });
     });
   }
+  /**
+   * Profile of a Kaname subject on its sign-in: the site callback and the first request with an app
+   * token (feature 35) take the same path — central access, then the profile is found or created.
+   */
+  async signInSubject(subject: string) {
+    const user = await this.federatedUser(await centralAccess(subject));
+    invariant(!user.suspended, 403, "kaname_denied", "Доступ к Hibiki закрыт");
+    return user;
+  }
   async createSession(userId: string, kaname = false) {
     const token = randomBytes(32).toString("base64url");
     await this.db.session.create({
@@ -109,53 +115,38 @@ export class AuthService {
         where: { tokenHash: digest(secret) },
       });
   }
-  async createToken(userId: string, name: string, kind: TokenKind = "agent") {
+  async createToken(userId: string, name: string) {
     const token = `hib_${randomBytes(32).toString("base64url")}`;
     const row = await this.db.apiToken.create({
       data: {
         id: randomUUID(),
         userId,
         kaname: kanameEnabled(),
-        kind,
-        name: name.trim().slice(0, 100) || (kind === "device" ? "Ougi" : "Агент"),
+        name: name.trim().slice(0, 100) || "Агент",
         tokenHash: digest(token),
       },
     });
     return {
       id: row.id,
       name: row.name,
-      kind,
       token,
       createdAt: row.createdAt.toISOString(),
     };
   }
-  /** Owner, id and kind of a personal token; refreshes lastUsedAt at most once per window. */
-  async tokenOwner(secret?: string) {
+  async userByToken(secret?: string) {
     if (!secret || !secret.startsWith("hib_")) return null;
     const row = await this.db.apiToken.findUnique({
       where: { tokenHash: digest(secret) },
       include: { user: true },
     });
-    if (!row || row.kaname !== kanameEnabled()) return null;
-    const now = Date.now();
-    if (!row.lastUsedAt || now - row.lastUsedAt.getTime() > lastUsedWindowMs)
-      await this.db.apiToken.updateMany({ where: { id: row.id }, data: { lastUsedAt: new Date(now) } });
-    return {
-      tokenId: row.id,
-      kind: (row.kind === "device" ? "device" : "agent") as TokenKind,
-      user: { id: row.user.id, login: row.user.login },
-    };
-  }
-  async userByToken(secret?: string) {
-    return (await this.tokenOwner(secret))?.user ?? null;
+    return row && row.kaname === kanameEnabled() ? { id: row.user.id, login: row.user.login } : null;
   }
   async listTokens(userId: string) {
-    const rows = await this.db.apiToken.findMany({
+    return this.db.apiToken.findMany({
       where: { userId },
-      select: { id: true, name: true, kind: true, createdAt: true, lastUsedAt: true },
+      select: { id: true, name: true, createdAt: true },
       orderBy: { createdAt: "desc" },
     });
-    return rows.map(row => ({ ...row, kind: (row.kind === "device" ? "device" : "agent") as TokenKind }));
   }
   async deleteToken(userId: string, id: string) {
     await this.db.apiToken.deleteMany({ where: { id, userId } });

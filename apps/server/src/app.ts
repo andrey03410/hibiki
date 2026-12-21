@@ -14,7 +14,8 @@ import { z, ZodError } from "zod";
 import type { ItemDto, UserDto } from "@hibiki/contracts";
 import { librarySearchSchema, itemPatchSchema, playlistDefinitionSchema, tagInputSchema } from "@hibiki/contracts";
 import type { Db } from "./db";
-import { canRunHeavy, env, kanameEnabled, markActivity, meterStorage, ownerAccess, requireHeavy } from "./kaname";
+import { canRunHeavy, env, kanameEnabled, markActivity, meterStorage, ownerAccess, requireHeavy, withCachedAccess } from "./kaname";
+import { appTokenOwner, isAppToken } from "./app-tokens";
 import { registerKaname } from "./kaname-routes";
 import { AuthService } from "./auth";
 import { hydrateLibraryItems, LibraryService } from "./library";
@@ -44,7 +45,6 @@ import { AgentCallJournal } from "./agent-calls";
 import { attachUploadToItem, UploadBatches, type UploadTarget } from "./upload-targets";
 import { registerConsumerRoutes } from "./consumer-routes";
 import { acknowledgedQuery } from "./external-uses";
-import { registerDeviceAuth } from "./device-auth";
 import { offlineLibrary } from "./offline-library";
 
 declare module "fastify" {
@@ -189,14 +189,28 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
     if (["/api/auth/kaname/login", "/api/auth/kaname/callback", "/api/auth/logout"].includes(request.url.split("?")[0])) return;
     const header = request.headers.authorization;
     if (header?.startsWith("Bearer ")) {
-      const owner = await auth.tokenOwner(header.slice(7));
-      request.user = owner?.user ?? null;
-      // A device token (Ougi app) acts as the owner personally, an agent token stays restricted.
-      request.tokenKind = owner?.kind ?? null;
+      const secret = header.slice(7);
+      if (kanameEnabled() && isAppToken(secret)) {
+        // The Ougi app with its Kaname access token (feature 35) acts as the owner personally.
+        request.user = await withCachedAccess(() => appTokenOwner(db, auth, secret)).catch(error => {
+          if (error instanceof HttpError && error.code === "token_invalid")
+            reply.header("www-authenticate", 'Bearer realm="hibiki", error="invalid_token"');
+          throw error;
+        });
+        request.tokenKind = "app";
+      } else {
+        // A personal token of the agent (hib_…) keeps its restricted access outside MCP.
+        request.user = await auth.userByToken(secret);
+        request.tokenKind = request.user ? "agent" : null;
+      }
     } else request.user = await auth.userBySession(request.cookies.hibiki_session);
     if (request.user && kanameEnabled()) {
       const started = performance.now();
-      request.access = await ownerAccess(db, request.user.id);
+      const user = request.user;
+      // The app reuses a positive answer of Kaname for a minute, as the agent in MCP does.
+      request.access = request.tokenKind === "app"
+        ? await withCachedAccess(() => ownerAccess(db, user.id))
+        : await ownerAccess(db, user.id);
       if (request.headers.range || request.method === "HEAD")
         reply.header("server-timing", `kaname;dur=${(performance.now() - started).toFixed(1)}`);
       const path = request.url.split("?")[0];
@@ -249,7 +263,6 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
     reply.clearCookie("hibiki_session", { path: "/" });
     return { ok: true };
   });
-  registerDeviceAuth(app, db, auth);
   app.get("/api/offline/library", async (request, reply) => {
     reply.header("Cache-Control", "private, no-store");
     return offlineLibrary(db, request.user!.id);
@@ -667,7 +680,7 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
       ? Object.fromEntries(Object.keys(patch).map(key => [key, saved[key]])) : saved;
   });
   // Tokens are managed only from the browser: a token must not mint, list or revoke tokens
-  // (a device token would otherwise get an MCP token; parity exception «tokens»).
+  // (the Ougi app would otherwise get an MCP token; parity exception «tokens»).
   app.get("/api/tokens", async (request, reply) => ({
     tokens: await auth.listTokens(browserOnlyOwner(request, reply)),
   }));

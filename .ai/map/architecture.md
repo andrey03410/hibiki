@@ -12,7 +12,7 @@ Redis, внешний брокер, встроенная LLM и ключи LLM-�
 |---|---|
 | `packages/contracts/src/index.ts` | DTO, Zod-схемы, AST правил v1, настройки |
 | `packages/core/src/` | Чистые validator/resolver плейлистов и очередь |
-| `auth.ts` | Аккаунты, cookie-сессии, личные токены агента и устройств |
+| `auth.ts`, `app-tokens.ts` | Аккаунты, cookie-сессии, личные токены агента; токен приложения Ougi от Keycloak Kaname |
 | `history.ts`, `notes.ts` | Личные данные, сводка, CSV, явная очистка; `HistoryActions` — общий слой сайта и MCP |
 | `replacement.ts`, `youtube-sync.ts` | Кандидаты источников (`ReplacementActions`), внешний состав, уведомления |
 | `upload-targets.ts`, `source-removal.ts` | Загрузка в существующую карточку, пакетное удаление источников |
@@ -42,20 +42,32 @@ Source, MediaFile, Tag, ItemTag, Playlist, Job, Setting. У item постоян�
 включается Secure. Пароли — bcrypt, в БД хранятся хэши сессий и MCP-токенов.
 Сырой MCP-токен показывается при создании; его можно отозвать.
 
-Личные токены `ApiToken` двух видов (`kind`, задача [34](../features/34-mobile-access/README.md)):
-`agent` — MCP-токен из настроек, `device` — токен приложения Ougi, выданный входом устройства
-(`device-auth.ts`): `GET /api/auth/device` (PKCE S256, `redirect=ougi://auth`) → страница
-согласия `/api/auth/device/:id` в браузере с сессией → её форма `POST` выдаёт одноразовый код
-(2 мин, в памяти только sha256) и 303 на `ougi://auth?code&state` → `POST /api/auth/device/token`
-меняет код и verifier на токен; `POST /api/auth/device/logout` удаляет токен устройства.
-`lastUsedAt` обновляется не чаще раза в 10 минут. Форма обмена — [contract.md](../features/34-mobile-access/contract.md).
+Личный токен `ApiToken` (`hib_…`) — только MCP-токен агента из настроек.
 
-Доступ запроса (`request-access.ts`): **личный** — сессия браузера или токен `device`
-(`personalOwner`/`personalAccess`, приложение — тот же владелец, что и сайт); токен `agent`
-не проходит браузерные проверки (заметки, история, страницы медиатеки, личные задания и т. п.)
-и работает через MCP. Только браузер (`browserOnlyOwner`/`browserSession`): выпуск и отзыв
-токенов, согласие устройства, вход/выход/регистрация и модерация Kaname `/api/kaname/admin*`.
-`/mcp` отвечает 403 на токен `device`. `GET /api/offline/library` (`offline-library.ts`) —
+Приложение Ougi входит через Kaname (задача [35](../features/35-kaname-app-tokens/README.md),
+контракт — Ougi 02 T01/T03): публичный клиент Keycloak `ougi-app`, в `aud` access-токена есть
+`hibiki`. При `KANAME_ENABLED=1` `onRequest` принимает `Authorization: Bearer <JWT>` (три сегмента
+base64url, не `hib_…`; `app-tokens.ts`): `jose.jwtVerify` по JWKS из discovery
+`KANAME_OIDC_ISSUER` (набор ключей кэшируется на процесс, неизвестный `kid` — перечитывание не чаще
+раза в 30 с), `iss`, `exp` (допуск 30 с), `aud ∋ hibiki`, `azp = KANAME_APP_CLIENT_ID` (по умолчанию
+`ougi-app`), `typ` — `Bearer`, если указан. Владелец — профиль по `kanameIssuer`+`kanameSubject`;
+нет профиля — `AuthService.signInSubject`, тот же путь, что у первого входа сайта через Kaname
+(создание; занятый логин — 409 `kaname_binding_required`, связывает администратор). Права —
+`ownerAccess` внутри `withCachedAccess` (60 с, как MCP). Ошибка токена → 401
+`{ error: { code: "token_invalid", message } }` с `WWW-Authenticate: Bearer error="invalid_token"`;
+нет назначения или приостановлен → 403 `kaname_denied`; discovery/JWKS недоступны → 503. Без Kaname
+JWT — просто неизвестный токен (401 `unauthorized`). Вход устройства задачи 34
+(`/api/auth/device*`, токены `device`) удалён; миграция `20261221100000_remove_device_tokens`
+удалила их строки; поля `kind`/`lastUsedAt` не используются и оставлены на один выпуск ради
+отката на прошлый образ.
+
+Доступ запроса (`request-access.ts`, `request.tokenKind`: `agent` | `app` | null): **личный** —
+сессия браузера или токен приложения (`personalOwner`/`personalAccess`, приложение — тот же
+владелец, что и сайт); токен `agent` не проходит браузерные проверки (заметки, история, страницы
+медиатеки, личные задания и т. п.) и работает через MCP. Только браузер
+(`browserOnlyOwner`/`browserSession`): выпуск и отзыв токенов, вход/выход/регистрация и модерация
+Kaname `/api/kaname/admin*`. `/mcp` принимает только `hib_…`: на JWT приложения отвечает как на
+неизвестный токен (401, JSON-RPC `-32001`). `GET /api/offline/library` (`offline-library.ts`) —
 снимок всех своих записей для скачивания в приложение: карточки `consumerItems` с URL файлов,
 звуковым представлением MP4 и маршрутом обложки сайта, пакеты по 500 id короткими транзакциями.
 
@@ -76,6 +88,10 @@ items, тегами, плейлистами, заданиями и файлам�
 отзыв токенов, API/MCP и Range. В живой проверке один сценарий через UI и MCP
 должен давать тот же состав; чужой owner не читает и не меняет данные другого.
 Изоляция внешнего запроса при откате транзакции закреплена тестом библиотеки.
+`app-tokens.test.ts` проверяет токен приложения (подпись чужим ключом, `aud`, `azp`, `iss`, срок,
+первый вход, приостановка, кэш доступа, `/mcp`, удалённые маршруты входа устройства) на стенде
+`app-token-test-utils.ts` (ключи `jose`, подменённые discovery/JWKS/Kaname); `app-access.test.ts` —
+личный доступ приложения ко всем браузерным проверкам.
 
 ## Kaname
 

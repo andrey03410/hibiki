@@ -72,17 +72,11 @@ export function registerMcp(app: FastifyInstance, services: Services) {
   const pages = new McpMediaPages();
   app.post("/mcp", async (request, reply) => {
     const header = request.headers.authorization;
-    const owner = await services.auth.tokenOwner(
+    // Only a personal agent token (hib_…): the Kaname token of the Ougi app is refused like any
+    // unknown token (feature 35).
+    const user = await services.auth.userByToken(
       header?.startsWith("Bearer ") ? header.slice(7) : undefined,
     );
-    // A token of the Ougi app (feature 34) opens the API of that device only, never the agent's MCP.
-    if (owner?.kind === "device")
-      return reply.code(403).send({
-        jsonrpc: "2.0",
-        id: null,
-        error: { code: -32001, message: "Токен устройства не подходит для MCP. Создайте личный токен агента в настройках." },
-      });
-    const user = owner?.user;
     if (!user)
       return reply
         .code(401)
