@@ -2,11 +2,11 @@
 id: 35
 title: Вход приложения через Kaname
 track: product
-stage: review
+stage: merged
 branch: codex/35-kaname-app-tokens
-pr:
+pr: https://github.com/andrey03410/hibiki/pull/55
 started: 2026-12-21
-merged:
+merged: 2026-12-21
 ---
 
 # 35. Вход приложения через Kaname

@@ -143,3 +143,7 @@ Douga читает медиатеку участника по `/internal/consume
 ## 18 декабря 2026 — доступ мобильного приложения
 
 Вход приложения Ougi через браузер со страницей согласия и PKCE, токены устройств с правами владельца вне MCP, раздел «Устройства» в настройках, снимок медиатеки `/api/offline/library` для скачивания на телефон. Принято вместе с Ougi 01 по живой проверке на Android и iOS; влито без деплоя. [Проверка](features/34-mobile-access/verify.md) · [PR №54](https://github.com/andrey03410/hibiki/pull/54)
+
+## 21 декабря 2026 — вход приложения через Kaname
+
+[Задача 35](features/35-kaname-app-tokens/README.md). API Hibiki принимает токен приложения Ougi от Kaname (JWT `azp=ougi-app`, `aud ∋ hibiki`) вместо токена устройства; доступ спрашивается у Kaname. Вход устройства из задачи 34 удалён. Парные задачи — Ougi 02 и Kaname 07. [PR #55](https://github.com/andrey03410/hibiki/pull/55).
