@@ -58,7 +58,8 @@ base64url, не `hib_…`; `app-tokens.ts`): `jose.jwtVerify` по JWKS из dis
 нет назначения или приостановлен → 403 `kaname_denied`; discovery/JWKS недоступны → 503. Без Kaname
 JWT — просто неизвестный токен (401 `unauthorized`). Вход устройства задачи 34
 (`/api/auth/device*`, токены `device`) удалён; миграция `20261221100000_remove_device_tokens`
-удалила их строки и поля `kind`/`lastUsedAt`.
+удалила их строки; поля `kind`/`lastUsedAt` не используются и оставлены на один выпуск ради
+отката на прошлый образ.
 
 Доступ запроса (`request-access.ts`, `request.tokenKind`: `agent` | `app` | null): **личный** —
 сессия браузера или токен приложения (`personalOwner`/`personalAccess`, приложение — тот же

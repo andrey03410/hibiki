@@ -118,12 +118,20 @@ it("does not let an app token into MCP", async () => {
   expect(app.json().error.code).toBe(-32001);
 });
 
-it("answers 503 while the issuer cannot be discovered", async () => {
-  f.setDiscoveryDown(true);
-  const headers = await f.bearer();
-  expect((await me(headers)).statusCode).toBe(503);
-  f.setDiscoveryDown(false);
-  expect((await me(headers)).statusCode).toBe(200);
+it("answers 503 while the issuer cannot be discovered and retries after a pause", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout"] });
+  try {
+    f.setDiscoveryDown(true);
+    const headers = await f.bearer();
+    expect((await me(headers)).statusCode).toBe(503);
+    const tries = f.calls.discovery;
+    f.setDiscoveryDown(false);
+    // A burst of tokens during the outage does not turn into outgoing requests.
+    expect((await me(headers)).statusCode).toBe(503);
+    expect(f.calls.discovery).toBe(tries);
+    vi.advanceTimersByTime(10_000);
+    expect((await me(headers)).statusCode).toBe(200);
+  } finally { vi.useRealTimers(); }
 });
 
 it("treats a JWT as an unknown token without Kaname", async () => {

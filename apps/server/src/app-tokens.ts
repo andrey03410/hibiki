@@ -45,12 +45,14 @@ async function discover(issuer: string): Promise<KeySet> {
   return createRemoteJWKSet(jwksUri, { timeoutDuration: 5000 });
 }
 
+const DISCOVERY_RETRY_MS = 10_000;
+
 function keySet(issuer: string) {
   if (keys?.issuer !== issuer) {
     const keySet = discover(issuer);
     keys = { issuer, keySet };
-    // A failed discovery is retried by the next request.
-    keySet.catch(() => { if (keys?.keySet === keySet) keys = undefined; });
+    // A failed discovery is retried after a pause: forged tokens must not turn into outgoing requests.
+    keySet.catch(() => setTimeout(() => { if (keys?.keySet === keySet) keys = undefined; }, DISCOVERY_RETRY_MS).unref());
   }
   return keys.keySet;
 }
