@@ -584,6 +584,36 @@ it("ranks by owned completions and last actual start, including private text and
   expect(plain.json().items.map((i: ItemDto) => i.id)).toEqual(["d", "a", "b", "e"]);
 });
 
+it("ranks popular items by the summed share of their duration, within filters too", async () => {
+  const ownerId = ctx.userId;
+  const durations = { half: 600, almost: 60, replayed: 100, tieOld: 200, tieNew: 400, unknown: null, zero: 0, unheard: 60 };
+  await ctx.db.item.createMany({ data: Object.entries(durations).map(([id, duration]) =>
+    ({ ...track(id), duration, favorite: ["half", "almost", "tieNew"].includes(id) })) });
+  await ctx.db.tag.create({ data: { id: "studio", name: "studio", ownerId } });
+  await ctx.db.itemTag.createMany({ data: ["half", "almost", "replayed"].map(itemId => ({ itemId, tagId: "studio" })) });
+  const older = new Date("2025-01-01"), newer = new Date("2025-01-02");
+  await ctx.db.listeningSummary.createMany({ data: [
+    // More seconds and more launches than "almost", but only half of the track.
+    { ownerId, itemId: "half", listened: 300, launches: 9, lastStartedAt: newer },
+    { ownerId, itemId: "almost", listened: 58, launches: 1, completed: 1, lastStartedAt: older },
+    // Rewinding inside one unfinished launch adds up beyond a whole track.
+    { ownerId, itemId: "replayed", listened: 350, launches: 1, partial: 1, lastStartedAt: older },
+    { ownerId, itemId: "tieOld", listened: 50, lastStartedAt: older },
+    { ownerId, itemId: "tieNew", listened: 100, lastStartedAt: newer },
+    // Without a duration, completions stand in for whole listens.
+    { ownerId, itemId: "unknown", listened: 900, completed: 3, lastStartedAt: older },
+    { ownerId, itemId: "zero", listened: 900, completed: 2, lastStartedAt: older },
+  ] });
+  const order = async (filters: Record<string, unknown>) => {
+    const response = await post("page", { filters: { sort: "popular", ...filters } });
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json().items.map((i: ItemDto) => i.id);
+  };
+  expect(await order({})).toEqual(["replayed", "unknown", "zero", "almost", "half", "tieNew", "tieOld", "unheard"]);
+  expect(await order({ favoriteOnly: true })).toEqual(["almost", "half", "tieNew"]);
+  expect(await order({ favoriteOnly: true, tagIds: ["studio"] })).toEqual(["almost", "half"]);
+});
+
 it.each(["popular", "recent", "random"])("keeps one %s order across three pages and the queue until invalidated", async sort => {
   const ids = Array.from({ length: 203 }, (_, n) => "song-" + String(n).padStart(3, "0"));
   const ownerId = ctx.userId;

@@ -290,7 +290,9 @@ function snapshotSort(sort: BrowserLibrarySearch["sort"]) {
 }
 
 function orderBy(sort: BrowserLibrarySearch["sort"]) {
-  if (sort === "popular") return Prisma.sql`coalesce(h.completed, 0) DESC, h.lastStartedAt DESC NULLS LAST, i.id ASC`;
+  // Whole-track listens: heard seconds, repeats included, over the duration. Completions stand in when it is unknown.
+  if (sort === "popular") return Prisma.sql`CASE WHEN i.duration > 0 THEN coalesce(h.listened, 0) / i.duration
+    ELSE coalesce(h.completed, 0) END DESC, h.lastStartedAt DESC NULLS LAST, i.id ASC`;
   if (sort === "recent") return Prisma.sql`h.lastStartedAt DESC, i.id ASC`;
   if (sort === "random") return Prisma.sql`i.id ASC`;
   const direction = sort.endsWith("-desc") ? Prisma.sql`DESC` : Prisma.sql`ASC`;
