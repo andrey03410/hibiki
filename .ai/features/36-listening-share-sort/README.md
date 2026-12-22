@@ -2,11 +2,11 @@
 id: 36
 title: «Чаще слушаю» по доле прослушанного
 track: product
-stage: build
+stage: merged
 branch: codex/36-listening-share-sort
-pr:
+pr: https://github.com/andrey03410/hibiki/pull/56
 started: 2026-12-22
-merged:
+merged: 2026-12-22
 ---
 
 # 36. «Чаще слушаю» по доле прослушанного
@@ -22,9 +22,9 @@ merged:
 - [x] Бриф — [brief.md](brief.md)
 - [x] Продукт и техника — [product.md](product.md)
 - [x] План — [plan.md](plan.md)
-- [ ] Реализация и QG — [verify.md](verify.md)
-- [ ] Проверка владельцем — автономный режим, без гейта
-- [ ] Влито
+- [x] Реализация и QG — [verify.md](verify.md)
+- [x] Проверка владельцем — автономный режим, без гейта
+- [x] Влито
 
 ## Хвосты
 
