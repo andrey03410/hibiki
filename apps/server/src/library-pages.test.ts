@@ -550,7 +550,7 @@ it("uses the current history cutoff even if the worker has not refreshed its pla
   }
 });
 
-it("ranks by owned completions and last actual start, including private text and independent tag facets", async () => {
+it("ranks tracks without a duration by owned completions and last actual start, including private text and independent tag facets", async () => {
   const ownerId = ctx.userId;
   await ctx.db.item.createMany({ data: ["a", "b", "c", "d", "e"].map(id => ({ ...track(id), note: "Личное" })) });
   await ctx.db.tag.createMany({ data: ["one", "two"].map(id => ({ id, name: id, ownerId })) });
@@ -588,7 +588,7 @@ it("ranks popular items by the summed share of their duration, within filters to
   const ownerId = ctx.userId;
   const durations = { half: 600, almost: 60, replayed: 100, tieOld: 200, tieNew: 400, unknown: null, zero: 0, unheard: 60 };
   await ctx.db.item.createMany({ data: Object.entries(durations).map(([id, duration]) =>
-    ({ ...track(id), duration, favorite: ["half", "almost", "tieNew"].includes(id) })) });
+    ({ ...track(id), duration, note: "Личное", favorite: ["half", "almost", "tieNew"].includes(id) })) });
   await ctx.db.tag.create({ data: { id: "studio", name: "studio", ownerId } });
   await ctx.db.itemTag.createMany({ data: ["half", "almost", "replayed"].map(itemId => ({ itemId, tagId: "studio" })) });
   const older = new Date("2025-01-01"), newer = new Date("2025-01-02");
@@ -611,6 +611,7 @@ it("ranks popular items by the summed share of their duration, within filters to
   };
   expect(await order({})).toEqual(["replayed", "unknown", "zero", "almost", "half", "tieNew", "tieOld", "unheard"]);
   expect(await order({ favoriteOnly: true })).toEqual(["almost", "half", "tieNew"]);
+  expect(await order({ favoriteOnly: true, query: "личн" })).toEqual(["almost", "half", "tieNew"]);
   expect(await order({ favoriteOnly: true, tagIds: ["studio"] })).toEqual(["almost", "half"]);
 });
 
