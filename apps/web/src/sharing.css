@@ -110,14 +110,14 @@
   justify-self: start;
   padding: 4px 9px;
   border-radius: 12px;
-  background: #ffffff08;
+  background: var(--s1);
   color: var(--muted);
-  font-size: 12px;
+  font-size: 13.5px;
   white-space: nowrap;
 }
 .share-status[data-status="active"] {
-  color: #a3d7b4;
-  background: #91d6a721;
+  color: var(--ok);
+  background: color-mix(in oklab, var(--ok) 13%, transparent);
 }
 .share-link-actions {
   display: flex;
@@ -133,7 +133,7 @@
   overflow: hidden;
   border-radius: 14px;
   color: var(--purple);
-  background: radial-gradient(ellipse at 65% 0, #53416f, #292236 78%);
+  background: var(--pane);
 }
 .shared-card-art {
   position: relative;
@@ -171,7 +171,7 @@
   grid-template-columns: 34px 42px minmax(0, 1fr) auto;
 }
 .shared-track[aria-current="true"] {
-  background: #c0a9f412;
+  background: color-mix(in oklab, var(--accent) 8%, transparent);
 }
 .shared-track .item-art {
   width: 42px;
@@ -184,7 +184,7 @@
   gap: 5px;
   align-items: center;
   color: var(--purple);
-  font-size: 12px;
+  font-size: 13.5px;
 }
 .entry-source[data-provider="shared"] {
   color: var(--purple);
@@ -201,3 +201,18 @@
     gap: 8px;
   }
 }
+
+/* lists of a playlist opened by a link or launched from the catalogue */
+.shared-tracks { list-style: none; margin: 0; padding: 0; border: 0; display: grid; gap: 5px; }
+.shared-track { display: grid; grid-template-columns: 40px 52px minmax(0, 1fr) auto; align-items: center; gap: 14px; min-height: 66px; padding: 6px 12px 6px 8px; border: 0; border-radius: 16px; background: var(--row); box-shadow: var(--edge-soft); content-visibility: auto; contain-intrinsic-size: auto 66px; }
+.shared-track:hover { background: var(--glare); } .shared-track[aria-current="true"] { background: var(--row-now); box-shadow: var(--edge), 0 0 0 1.5px color-mix(in oklab, var(--glacier) 60%, transparent); }
+.shared-tracks .shared-track-closed { grid-template-columns: 40px minmax(0, 1fr); color: var(--text-3); } .shared-track-closed > span, .scope-track-index { text-align: center; color: var(--text-3); font-size: 14px; }
+.shared-track .item-art { width: 52px; height: 52px; } .shared-track strong { font-weight: 610; } .share-saved-marker, .shared-item-origin { color: var(--ok); font-size: 14px; font-weight: 560; } .shared-item-origin { color: var(--deep); }
+.sharing-page .slab > [role="status"]:not(.loading-inline) { padding: 14px 4px; color: var(--text-2); }
+
+/* ---------- links ---------- */
+.share-links { list-style: none; margin: 0; padding: 0; border: 0; display: grid; gap: 8px; }
+.share-link-row { grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px 16px; padding: 12px 14px 12px 18px; border: 0; border-radius: 19px; background: var(--pane); box-shadow: var(--edge); }
+.share-link-target strong { font-weight: 620; } .share-status { height: 26px; padding: 0 11px; border-radius: 99px; display: inline-flex; align-items: center; font-size: 13px; font-weight: 600; background: var(--s3); color: var(--text-2); } .share-status[data-status="active"] { background: var(--ok-soft); color: var(--ok); }
+.share-permission p { margin-left: 30px; } .share-permission label { align-items: center; gap: 10px; font-size: 14.5px; color: var(--text); }
+

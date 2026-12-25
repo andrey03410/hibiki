@@ -40,7 +40,7 @@
 }
 
 .notes-error {
-  color: #f19da9;
+  color: var(--danger);
   font-size: 0.875rem;
 }
 
@@ -66,20 +66,6 @@
 
 .favorite-button[aria-pressed="true"] {
   color: var(--purple);
-}
-
-.item-source-notes {
-  display: grid;
-  gap: 8px;
-  margin: 12px 0;
-}
-
-.item-source-notes .note-editor {
-  margin: 0 0 10px;
-}
-
-.item-source-notes .source-details {
-  margin: 0;
 }
 
 .item-listening-summary dl {

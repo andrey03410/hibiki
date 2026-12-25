@@ -12,6 +12,8 @@ import { noteFor } from "./note-model";
 import { useHasPlayer } from "./player";
 import { lazyView } from "./ErrorBoundary";
 import "./tag-directory.css";
+import { Slab } from "./design/scene";
+import { Gas } from "./design/primitives";
 import { tagColor } from "./design/tag-colors";
 
 const Migration = lazyView(() => import("./ClassificationMigration").then(m => ({ default: m.ClassificationMigration })));
@@ -58,6 +60,7 @@ export default function TagsPage({ userId, visits, onBrowse }: {
   const catalog = useMemo(() => new TagCatalog(library.tags), [library.tags]);
   const rows = useMemo(() => directoryRows(catalog, overview.tagCounts, notes, section, query, sort, expanded),
     [catalog, overview.tagCounts, notes, section, query, sort, expanded]);
+  const mostUsed = useMemo(() => rows.reduce((most, row) => Math.max(most, overview.tagCounts[row.tag.id] ?? 0), 1), [rows, overview.tagCounts]);
   const listId = useId();
   const countId = useId();
   useLayoutEffect(() => {
@@ -140,12 +143,12 @@ export default function TagsPage({ userId, visits, onBrowse }: {
   function more() { setLimit(old => Math.min(rows.length, old + pageSize)); }
 
   return <section ref={shell} className="directory-page" aria-labelledby="tag-directory-title">
-    <header className="directory-title">
-      <h1 id="tag-directory-title">Теги</h1>
-      <button type="button" className="icon-button" title="Перенос разметки" aria-label="Перенос разметки" onClick={() => setMigration(true)}><FolderInput size={18} /></button>
+    <header className="over-scene"><div className="page-head directory-title">
+      <div><h1 id="tag-directory-title">Теги</h1><p>Нажмите тег, чтобы открыть его записи.</p></div>
+      <button type="button" className="icon-button scene-button" title="Перенос разметки" aria-label="Перенос разметки" onClick={() => setMigration(true)}><FolderInput size={18} /></button>
       <button type="button" className="button primary" ref={create} onClick={() => setDialog({ action: "edit" })}><Plus size={17} />Новый тег</button>
-    </header>
-    <div className="directory-panel">
+    </div></header>
+    <Slab className="directory-panel">
       <nav className="directory-sections" aria-label="Разделы каталога">
         {sections.map(value => {
           const Icon = icons[value];
@@ -172,7 +175,7 @@ export default function TagsPage({ userId, visits, onBrowse }: {
           </label>
         </div>
         <NotesLoadError />
-        <div className="directory-columns"><span>Название</span><span id={countId}>Записей</span></div>
+        <div className="directory-columns"><span>Название</span><span aria-hidden="true" /><span id={countId}>Записей</span></div>
         <div className="directory-scroll" ref={scroll} onScroll={e => {
           const area = e.currentTarget;
           visit.current.scroll = area.scrollTop;
@@ -197,6 +200,7 @@ export default function TagsPage({ userId, visits, onBrowse }: {
                     {row.path && <small id={listId + row.key}>{row.path}</small>}
                   </button>
                 </div>
+                <Gas className="slim" value={count ? Math.max(2, count / mostUsed * 100) : 0} color="linear-gradient(90deg, color-mix(in oklab, var(--tag-color) 72%, var(--chip-ink)), var(--tag-color))" />
                 <span className="directory-count" aria-describedby={countId}>{count}</span>
                 <button type="button" className="directory-actions" aria-label={"Действия с тегом " + tag.name} aria-haspopup="menu"
                   aria-expanded={menu?.row.key === row.key}
@@ -210,7 +214,7 @@ export default function TagsPage({ userId, visits, onBrowse }: {
           {limit < rows.length && <button type="button" className="button subtle directory-more" aria-controls={listId} onClick={more}>Показать ещё</button>}
         </div>
       </div>
-    </div>
+    </Slab>
     {menu && <TagRowMenu anchor={menu.anchor} name={menu.row.tag.name} close={() => setMenu(null)}
       edit={() => openDialog("edit", menu.row)} remove={() => openDialog("remove", menu.row)} />}
     {dialog?.action === "edit" && <TagEditor tag={dialog.tag} section={section === "all" ? "extra" : section} catalog={catalog} close={closeDialog} />}

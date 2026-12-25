@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { TagDto } from "@hibiki/contracts";
 import { TagCatalog } from "./taxonomy";
 import { defaultLibrarySearch } from "./library-search";
-import { currentSource, facetOptions, fitTrail, wrappedLines, setGroupMode, sourceChildren, sourceSiblings, sourceTrail, tagSetsFor, tagSuggestions, toggleTag, withSource } from "./library-filters";
+import { currentSource, facetOptions, fitTrail, wrappedLines, setGroupMode, sourceChildren, sourceSiblings, sourceTrail, tagSetsFor, tagSuggestions, toggleTag, withSource , matchParts } from "./library-filters";
 import { searchBody } from "./library-pages";
 
 const tag = (id: string, name: string, group: TagDto["group"], parentIds: string[] = [], aliases: string[] = []): TagDto =>
@@ -123,5 +123,21 @@ describe("source trail fitting", () => {
   });
   it("counts the «ещё» button for lists longer than measured", () => {
     expect(fitTrail({ ...base, width: 3800, inside: chips(3), near: [], insideTotal: 300 })).toEqual({ inside: 3, near: 0 });
+  });
+});
+
+describe("matched letters of a suggestion", () => {
+  const show = (text: string, query: string) => matchParts(text, query).map(part => part.hit ? `[${part.text}]` : part.text).join("");
+  it("marks exactly the typed letters in any case", () => {
+    expect(show("fripSide", "frip")).toBe("[frip]Side");
+    expect(show("fripSide", "SIDE")).toBe("frip[Side]");
+  });
+  it("marks every typed word and treats ё as е", () => {
+    expect(show("Рядом с тобой, весёлая весна", "вес тоб")).toBe("Рядом с [тоб]ой, [вес]ёлая [вес]на");
+    expect(show("Ёлка", "елк")).toBe("[Ёлк]а");
+  });
+  it("leaves the name alone when nothing matches", () => {
+    expect(matchParts("fripSide", " ")).toEqual([{ text: "fripSide", hit: false }]);
+    expect(matchParts("fripSide", "xyz")).toEqual([{ text: "fripSide", hit: false }]);
   });
 });

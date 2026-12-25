@@ -1,6 +1,8 @@
+import { Page } from "./design/scene";
+import { setLivingBackground, useLivingBackground } from "./design/theme";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router";
-import { Plus, Check, KeyRound, Copy, FolderOpen, HardDrive, Youtube, History, Link2, UserRound, Bot } from "lucide-react";
+import { Plus, Check, KeyRound, Copy, FolderOpen, HardDrive, Youtube, History, Link2, UserRound, Bot, Snowflake } from "lucide-react";
 import type { UserDto } from "@hibiki/contracts";
 import { api } from "./api";
 import { Button, ErrorMessage, Modal, useData } from "./WorkspaceUi";
@@ -10,6 +12,21 @@ import { YoutubeSyncSettings } from "./YoutubeSync";
 import { HistorySettings } from "./HistorySettings";
 import { ShareManager } from "./Sharing";
 import TransferSettings from "./TransferSettings";
+
+/** Look of this browser. The theme picker appears here together with a second theme. */
+function AppearanceSettings() {
+  const living = useLivingBackground();
+  return <section className="settings-card">
+    <div className="settings-card-heading">
+      <span className="settings-icon"><Snowflake size={22} /></span>
+      <div><h2>Внешний вид</h2><p>Настройка действует в этом браузере.</p></div>
+    </div>
+    <label className="switch-row">
+      <span><b>Живой фон</b><small>Снег падает, газ в шкалах течёт. Выключите, если компьютер занят игрой или греется.</small></span>
+      <input type="checkbox" className="switch" checked={living} onChange={event => setLivingBackground(event.target.checked)} />
+    </label>
+  </section>;
+}
 
 export default function SettingsPage({ user, kaname }: { user: UserDto; kaname: boolean }) {
   const { overview, notify } = useData(),
@@ -23,6 +40,7 @@ export default function SettingsPage({ user, kaname }: { user: UserDto; kaname: 
   const [params, setParams] = useSearchParams();
   const sections: { id: string; label: string; icon: ReactNode }[] = [
     { id: "storage", label: "Хранилище", icon: <HardDrive size={16} /> },
+    { id: "look", label: "Внешний вид", icon: <Snowflake size={16} /> },
     { id: "youtube", label: "YouTube", icon: <Youtube size={16} /> },
     { id: "history", label: "История", icon: <History size={16} /> },
     { id: "links", label: "Мои ссылки", icon: <Link2 size={16} /> },
@@ -64,11 +82,10 @@ export default function SettingsPage({ user, kaname }: { user: UserDto; kaname: 
     }
   }
   return (
-    <>
-      <header className="page-head">
+    <Page head={<header className="page-head"><div>
         <h1>Настройки</h1>
-        <p>Хранилище, ссылки, агент и перенос медиатеки.</p>
-      </header>
+        <p>Внешний вид, хранилище, ссылки, агент и перенос медиатеки.</p>
+      </div></header>}>
       <div className="settings-shell">
       <nav ref={nav} className="settings-nav" aria-label="Разделы настроек">
         {sections.map(item => <button key={item.id} type="button" aria-current={show(item.id) ? "page" : undefined}
@@ -76,6 +93,7 @@ export default function SettingsPage({ user, kaname }: { user: UserDto; kaname: 
       </nav>
       <div className="settings-layout" key={section}>
         {show("storage") && <StorageSettings key={user.id} />}
+        {show("look") && <AppearanceSettings />}
         {show("youtube") && <YoutubeSyncSettings />}
         {show("history") && <HistorySettings playlists={overview.playlists} revision={overview.revision} />}
         {show("links") && <section className="settings-card"><div className="settings-card-heading"><span className="settings-icon"><Link2 size={22} /></span>
@@ -242,6 +260,6 @@ export default function SettingsPage({ user, kaname }: { user: UserDto; kaname: 
           </div>
         </Modal>
       )}
-    </>
+    </Page>
   );
 }

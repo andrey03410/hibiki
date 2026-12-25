@@ -2,37 +2,37 @@ import type { TagDto } from "@hibiki/contracts";
 
 export type ColorGroup = NonNullable<TagDto["group"]> | "performance";
 
-/** Group colours mirror the `--g-*` tokens in design.css. */
+/** Group colours are theme tokens: a theme changes them without touching components. */
 export const groupColors: Record<ColorGroup, string> = {
-  source: "#b9a4ff",
-  artist: "#f4a8c3",
-  genre: "#7fd6b9",
-  mood: "#f2c66d",
-  extra: "#8fb5ff",
-  performance: "#cfc8e6",
+  source: "var(--g-source)",
+  artist: "var(--g-artist)",
+  genre: "var(--g-genre)",
+  mood: "var(--g-mood)",
+  extra: "var(--g-extra)",
+  performance: "var(--g-performance)",
 };
 
 /** Colour every tag gets unless its owner picked another one. */
 export const DEFAULT_TAG_COLOR = "#b8a5ff";
 
 const moodColors: Record<string, string> = {
-  "спокойная": "#7cc6f2",
-  "эпичная": "#ff9a62",
-  "радостная": "#ffd36b",
-  "быстрая": "#ff6f9b",
-  "мрачная": "#9a8cc2",
-  "драматичная": "#ef6b7d",
-  "лиричная": "#f6add0",
-  "загадочная": "#a493ff",
-  "меланхоличная": "#7f9fcf",
-  "агрессивная": "#e5574a",
-  "грустная": "#7f9fcf",
-  "романтичная": "#f6add0",
-  "напряжённая": "#ef6b7d",
-  "напряженная": "#ef6b7d",
+  "спокойная": "var(--mood-calm)",
+  "эпичная": "var(--mood-epic)",
+  "радостная": "var(--mood-joy)",
+  "быстрая": "var(--mood-fast)",
+  "мрачная": "var(--mood-dark)",
+  "драматичная": "var(--mood-drama)",
+  "лиричная": "var(--mood-lyric)",
+  "загадочная": "var(--mood-mystery)",
+  "меланхоличная": "var(--mood-melancholy)",
+  "агрессивная": "var(--mood-rage)",
+  "грустная": "var(--mood-melancholy)",
+  "романтичная": "var(--mood-lyric)",
+  "напряжённая": "var(--mood-drama)",
+  "напряженная": "var(--mood-drama)",
 };
 
-const moodFallback = ["#7cc6f2", "#ff9a62", "#ffd36b", "#ff6f9b", "#a493ff", "#7fd6b9", "#f6add0", "#8fb5ff"];
+const moodFallback = ["calm", "epic", "joy", "fast", "mystery", "lyric", "melancholy"].map(name => `var(--mood-${name})`);
 
 function hash(value: string) {
   let h = 0;
@@ -53,14 +53,12 @@ export function tagColor(tag: Pick<TagDto, "name" | "color" | "group">): string 
   return moodColors[key] ?? moodFallback[hash(key) % moodFallback.length]!;
 }
 
-/** Deterministic two-stop gradient for covers without artwork. */
+/** Deterministic theme gradient for covers without artwork. */
 export function generativeCover(seed: string): { background: string; monogram: string } {
-  const h = hash(seed);
-  const a = h % 360, b = (a + 40 + (h >> 8) % 80) % 360;
   const words = seed.replace(/[^\p{L}\p{N}\s]/gu, " ").trim().split(/\s+/).filter(Boolean);
   const monogram = (words.length > 1 ? words[0]![0]! + words[1]![0]! : (words[0] ?? "♪").slice(0, 2)).toLocaleUpperCase("ru");
   return {
-    background: `linear-gradient(135deg, hsl(${a} 55% 46%), hsl(${b} 60% 28%))`,
+    background: `var(--art-${hash(seed) % 6})`,
     monogram,
   };
 }

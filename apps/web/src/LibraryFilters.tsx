@@ -4,11 +4,11 @@ import {
   Layers, LayoutGrid, List, Mic, MicVocal, Search, Shuffle, SlidersHorizontal, Sparkle, X,
 } from "lucide-react";
 import type { TagDto } from "@hibiki/contracts";
-import { GenerativeCover, GroupIcon, Popover, QualityBadge, Segmented, TagChip, usePopover } from "./design/primitives";
+import { GenerativeCover, GroupIcon, Popover, QualityBadge, Segmented, TagChip, useGlide, usePopover } from "./design/primitives";
 import { qualityChecked, qualityClassHints, qualityFacetGroups, toggleQuality, type QualityFacetGroup } from "./quality";
 import { tagColor } from "./design/tag-colors";
 import {
-  addTag, clearGroup, currentSource, facetOptions, fitTrail, selectedIn, setGroupMode, sourceChildren, sourceSiblings, sourceTrail,
+  addTag, clearGroup, currentSource, facetOptions, fitTrail, matchParts, selectedIn, setGroupMode, sourceChildren, sourceSiblings, sourceTrail,
   tagSuggestions, toggleTag, withSource,
 } from "./library-filters";
 import {
@@ -40,6 +40,11 @@ export const records = (n: number) => `${n.toLocaleString("ru")} ${plural(n, "з
 
 /* ---------------- search with tag suggestions ---------------- */
 
+/** Matched letters of a suggestion on a coloured ground. */
+function Matched({ text, query }: { text: string; query: string }) {
+  return matchParts(text, query).map((part, index) => part.hit ? <mark key={index}>{part.text}</mark> : <React.Fragment key={index}>{part.text}</React.Fragment>);
+}
+
 export function LibrarySearchBox({ search, onChange, catalog, counts }: SearchProps) {
   const input = useRef<HTMLInputElement>(null);
   const [focused, setFocused] = useState(false);
@@ -70,7 +75,7 @@ export function LibrarySearchBox({ search, onChange, catalog, counts }: SearchPr
       <Search size={18} aria-hidden />
       <input ref={input} type="search" role="combobox" aria-expanded={open} aria-controls={listId} aria-autocomplete="list"
         aria-activedescendant={active >= 0 ? `${listId}-${active}` : undefined}
-        aria-label="Поиск по названию, тегам и заметкам" placeholder="Треки, исполнители, источники, жанры…"
+        aria-label="Поиск по названию, тегам и заметкам" placeholder="Запись, исполнитель, аниме, тег"
         value={search.query} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
         onChange={event => onChange(current => ({ ...current, query: event.target.value }))}
         onKeyDown={event => {
@@ -91,7 +96,7 @@ export function LibrarySearchBox({ search, onChange, catalog, counts }: SearchPr
         : <span className="ds-kbd" aria-hidden>{mac ? "⌘ K" : "Ctrl K"}</span>}
     </label>
     <div className="lib-suggest" id={listId} role="listbox" aria-label="Теги" hidden={!open}>
-      <div className="ds-section-title"><Layers size={12} />Теги — добавить в фильтр</div>
+      <div className="ds-section-title">Теги, нажмите, чтобы отобрать записи</div>
       {suggestions.map((suggestion, index) => {
         const group = groupOf(suggestion.tag);
         const parts = suggestion.path.split(" › ");
@@ -101,15 +106,16 @@ export function LibrarySearchBox({ search, onChange, catalog, counts }: SearchPr
           <GroupIcon group={group}>{groupIcons[group]}</GroupIcon>
           <span className="lib-suggest-name">
             {parts.length > 1 && <span className="path">{parts.slice(0, -1).join(" › ")} › </span>}
-            <strong>{parts[parts.length - 1]}</strong>
-            {suggestion.alias && <span className="sub"> · «{suggestion.alias}»</span>}
+            <strong><Matched text={parts[parts.length - 1]!} query={search.query} /></strong>
+            {suggestion.alias && <span className="sub"> (<Matched text={suggestion.alias} query={search.query} />)</span>}
           </span>
           <span className="ds-pill">{groups[group]}</span>
           <span className="n">{suggestion.count ? records(suggestion.count) : "нет в выдаче"}</span>
-          {index === Math.max(0, active) && <span className="ds-kbd">{active >= 0 ? "Enter" : "Tab"}</span>}
+          <span className="ds-kbd" aria-hidden style={index === Math.max(0, active) ? undefined : { visibility: "hidden" }}>{active >= 0 ? "Enter" : "Tab"}</span>
         </div>;
       })}
-      <div className="lib-suggest-foot"><Search size={13} />Enter — искать «{search.query.trim()}» в названиях и заметках</div>
+      <button type="button" tabIndex={-1} className="ds-option lib-suggest-foot" onMouseDown={event => event.preventDefault()}
+        onClick={() => input.current?.blur()}><Search size={16} /><span>Показать всё, где есть «{search.query.trim()}»</span></button>
     </div>
   </div>;
 }
@@ -122,8 +128,10 @@ export function SourceTabs({ search, onChange, catalog, counts, total, view, onV
   const roots = sourceChildren(catalog, "", counts);
   const source = currentSource(search, catalog);
   const root = source ? sourceTrail(catalog, source.id)[0] : undefined;
+  const strip = useGlide<HTMLDivElement>('[aria-selected="true"]');
   return <div className="lib-tabs">
-    <div className="lib-tabs-scroll" role="tablist" aria-label="Источник">
+    <div ref={strip} className="lib-tabs-scroll" role="tablist" aria-label="Источник">
+      <span className="ds-glide" aria-hidden="true" />
       <button type="button" role="tab" aria-selected={!root} className="lib-tab" onClick={() => onChange(current => withSource(current, catalog, undefined))}>
         <Layers size={15} />Всё{!root && <span className="n num">{total.toLocaleString("ru")}</span>}
       </button>
@@ -398,7 +406,7 @@ function MoreFilters({ search, onChange }: Pick<SearchProps, "search" | "onChang
             onChange(current => ({ ...current, needsClassification: !!value, missingGroup: value && value !== "incomplete" ? value as LibrarySearch["missingGroup"] : undefined }));
           }}>
             <option value="">Все записи</option><option value="incomplete">Требуют разметки</option>
-            {Object.entries(missingLabels).map(([id, label]) => <option key={id} value={id}>Не указано · {label}</option>)}
+            {Object.entries(missingLabels).map(([id, label]) => <option key={id} value={id}>Не указано: {label.toLocaleLowerCase()}</option>)}
           </select>
         </label>
         <label className="lib-field"><span>Где доступно</span>

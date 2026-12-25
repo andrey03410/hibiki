@@ -63,7 +63,7 @@
   cursor: pointer;
 }
 .youtube-sync-error {
-  color: var(--danger, #ff9aa5);
+  color: var(--danger, var(--danger));
   overflow-wrap: anywhere;
 }
 .youtube-sync-notices {
@@ -75,13 +75,13 @@
   gap: 8px;
   padding: 10px 8px;
   color: var(--text);
-  font-size: 11px;
+  font-size: 13px;
 }
 .youtube-sync-count {
   border-radius: 999px;
   padding: 1px 7px;
   background: var(--purple);
-  color: #181324;
+  color: var(--accent-ink);
 }
 .youtube-sync-notice-menu {
   position: absolute;
@@ -95,7 +95,7 @@
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--panel);
-  box-shadow: 0 12px 28px #0006;
+  box-shadow: 0 12px 28px var(--shade);
   gap: 8px;
 }
 .youtube-sync-notices[open] > .youtube-sync-notice-menu {

@@ -1,3 +1,5 @@
+import { Page } from "./design/scene";
+import { GenerativeCover } from "./design/primitives";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ArrowLeft, Check, Copy, Download, FilePlus2, Headphones, Link2, LoaderCircle, Pause, Play, RefreshCw, Settings2, Trash2, X } from "lucide-react";
@@ -263,9 +265,8 @@ export function ShareManager({ embedded = false }: { embedded?: boolean } = {}) 
       setBusy(false);
     }
   }
-  return (
+  const body = (
     <section className="sharing-page">
-      {!embedded && <div className="title-row library-title-row"><h1>Мои ссылки</h1></div>}
       {error && <p className="error-box" role="alert">{error.message}</p>}
       {!data && !error && <Loading>Загружаем ссылки…</Loading>}
       {data?.links.length === 0 && <div className="empty-state">
@@ -306,15 +307,17 @@ export function ShareManager({ embedded = false }: { embedded?: boolean } = {}) 
       </ShareDialog>}
     </section>
   );
+  return embedded ? body : <Page head={<header className="page-head"><div><h1>Мои ссылки</h1><p>Записи и плейлисты, которыми вы поделились.</p></div></header>}>{body}</Page>;
 }
 
 export function SavedSharedPlaylistCard({ playlist, onPlay }: { playlist: SavedSharedPlaylistDto; onPlay: () => void }) {
   return (
     <article className="playlist-card saved-shared-card">
-      <button type="button" className="shared-card-art" onClick={onPlay}
+      <div className="playlist-cover-wrap"><button type="button" className="playlist-cover-play" onClick={onPlay}
         aria-label={`Воспроизвести плейлист «${playlist.title}»`}>
-        <span className="playlist-play-mark" aria-hidden="true"><Play size={22} fill="currentColor" /></span>
-      </button>
+        <GenerativeCover seed={playlist.title} className="cover" />
+        <span className="playlist-play-mark" aria-hidden="true"><Play size={20} fill="currentColor" /></span>
+      </button></div>
       <Link className="playlist-card-title" to={`/shared-playlists/${encodeURIComponent(playlist.id)}`}>{playlist.title}</Link>
       <p>Поделился {playlist.sharedBy}</p>
       <span className="small muted">
@@ -425,20 +428,17 @@ function SharedMedia({ path, saved, refreshLibrary }: { path: string; saved?: bo
     }
   }
   return (
-    <section className="sharing-page">
-      <div className="page-top">
-        <div className="breadcrumb">{saved ? "Плейлисты" : "По ссылке"}</div>
-        {saved && <Link className="text-button" to="/playlists"><ArrowLeft size={14} />К подборкам</Link>}
-      </div>
+    <Page className="sharing-page" head={<>
+      {saved && <Link className="back-link" to="/playlists"><ArrowLeft size={16} />Все плейлисты</Link>}
       {!data && !error && <Loading>Загружаем…</Loading>}
       {error && !closed && <div className="error-box" role="alert">{error.message}
         <button className="text-button" onClick={() => void refresh()}><RefreshCw size={14} />Повторить</button>
       </div>}
-      {(data || closed) && <div className="playlist-detail-hero shared-media-hero">
+      {(data || closed) && <div className="hero shared-media-hero">
         <div className="shared-media-art"><ItemArtwork size="cover" source={cover ? cover.sources.find(source => source.thumbnail) : undefined} kind={cover ? cover.kind : "audio"} /></div>
         <div>
           <h1>{data?.title ?? (closed ? "Доступ закрыт" : "Плейлист")}</h1>
-          {data && <p className="muted">Поделился {data.sharedBy}{saved && !closed && " · Состав обновляется автоматически"}</p>}
+          {data && <p className="muted">Поделился {data.sharedBy}{saved && !closed && ". Состав обновляется вместе с авторским"}</p>}
           {closed && <p role="status" className="muted">{data ? "Доступ закрыт" : "Ссылка больше не действует."}</p>}
           {available && data.kind === "playlist" && <p className="muted">{sharedCount(data.trackCount, data.totalCount)}</p>}
           <div className="playlist-actions">
@@ -462,7 +462,7 @@ function SharedMedia({ path, saved, refreshLibrary }: { path: string; saved?: bo
             </button>}
           </div>
         </div>
-      </div>}
+      </div>}</>}>
       {actionError && <p className="error-box" role="alert">{actionError}</p>}
       {available && data.kind === "playlist" && positions.length > 0 && !data.trackCount && (
         <p className="muted" role="status">Все записи в подборке закрыты для прослушивания, поэтому очередь пока пуста.</p>
@@ -502,6 +502,6 @@ function SharedMedia({ path, saved, refreshLibrary }: { path: string; saved?: bo
           <button className="button danger" type="button" disabled={removing} onClick={() => void removePlaylist()}>Убрать</button>
         </div>
       </ShareDialog>}
-    </section>
+    </Page>
   );
 }

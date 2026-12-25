@@ -1,8 +1,4 @@
 
-.nav-resize:is(:hover, :focus-visible, :active)::before {
-  background: var(--purple);
-}
-.nav-chips,
 .voice-checks {
   display: flex;
   align-items: center;
@@ -21,86 +17,8 @@
 }
 .nav-empty,
 .missing-reasons {
-  font-size: 11px;
-  color: #b5a5c1;
-}
-.performance-controls,
-.vocal-split {
-  display: inline-flex;
-  align-items: stretch;
-  gap: 5px;
-}
-.vocal-split {
-  position: relative;
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 0;
-  padding: 0 2px 2px;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  background: #19181c;
-}
-.vocal-split small {
-  position: absolute;
-  top: 1px;
-  left: 0;
-  right: 0;
-  text-align: center;
-  font-size: 9px;
-  line-height: 10px;
-  color: #b9aac9;
-  pointer-events: none;
-}
-.vocal-split button {
-  border: 0;
-  background: transparent;
-  padding: 13px 7px 2px;
-  min-height: 32px;
-  border-radius: 4px;
-  color: #b9afc5;
-  font-size: 11px;
-}
-.vocal-split button[aria-pressed="true"] {
-  background: #c0a9f424;
-  color: #eedfff;
-}
-.group-source {
-  color: #c4a9e5;
-}
-.group-artist {
-  color: #ddacbc;
-}
-.group-genre {
-  color: #93c7b5;
-}
-.group-mood {
-  color: #d5bd86;
-}
-.group-extra {
-  color: #a6bada;
-}
-.collection-entry:has(.entry-description .entry-tags),
-.collection-cards .collection-entry:has(.entry-description .entry-tags) {
-  grid-template: "select identity tools" auto / 18px minmax(0, 1fr) auto;
-}
-.entry-description {
-  flex: 1;
-  min-width: 0;
-  container-type: inline-size;
-}
-.entry-description .entry-tags {
-  flex-wrap: nowrap;
-  gap: 4px;
-  height: 22px;
-}
-.entry-description .entry-tag {
-  max-width: 33%;
-  min-width: 0;
-  min-height: 17px;
-  line-height: 14px;
-  padding: 0 4px;
-  border: 0;
-  background: #ffffff05;
+  font-size: 13px;
+  color: var(--text-2);
 }
 .entry-tag::before {
   display: none;
@@ -118,11 +36,7 @@
   display: grid;
   place-items: center;
   flex: none;
-  color: #ccbbd6;
-}
-.count-at-1,
-.count-at-2 {
-  display: none;
+  color: var(--text-2);
 }
 .entry-tags-popup:popover-open {
   display: grid;
@@ -140,50 +54,15 @@
 }
 .detail-tag-group strong {
   flex: 0 0 100%;
-  font-size: 11px;
+  font-size: 13px;
 }
 .detail-tag-group small,
 .detail-tag-group > span {
-  color: #c2b6cd;
-  font-size: 11px;
-}
-.entry-description .detail-tag-group .entry-tag {
-  max-width: 100%;
-  white-space: normal;
-  text-align: left;
-  padding: 4px;
-}
-.entry-meta {
-  flex-wrap: nowrap;
-}
-.entry-meta > span:last-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  color: var(--text-2);
+  font-size: 13px;
 }
 .missing-reasons {
   display: block;
-}
-@container (width < 350px) {
-  .entry-description .entry-tags > .group-mood,
-  .count-at-3 {
-    display: none;
-  }
-  .count-at-2 {
-    display: inline;
-  }
-}
-@container (width < 210px) {
-  .entry-description .entry-tags > .group-genre,
-  .count-at-2 {
-    display: none;
-  }
-  .count-at-1 {
-    display: inline;
-  }
-  .entry-description .entry-tags > .group-source {
-    max-width: 62%;
-  }
 }
 .classification-picker {
   min-width: 0;
@@ -200,7 +79,7 @@
   align-items: center;
   gap: 8px;
   margin: 4px 0;
-  font-size: 12px;
+  font-size: 13.5px;
 }
 .classification-options input[type="checkbox"],
 .performance-editor input[type="checkbox"] {
@@ -217,15 +96,14 @@
 .edit-group summary,
 .classification-migration summary {
   cursor: pointer;
-  color: #d8cce4;
-  font-size: 13px;
+  color: var(--text);
+  font-size: 14.5px;
   padding: 3px 0;
 }
 .edit-group summary span {
   float: right;
-  color: #b3a4bf;
+  color: var(--text-2);
 }
-.batch-choices,
 .performance-editor {
   margin: 10px 0;
   padding: 0;
@@ -233,7 +111,7 @@
   border: 0;
 }
 .performance-editor legend {
-  font-size: 12px;
+  font-size: 13.5px;
   padding: 0;
   margin-bottom: 4px;
 }
@@ -242,7 +120,7 @@
 }
 .batch-preview,
 .migration-body {
-  font-size: 13px;
+  font-size: 14.5px;
 }
 .migration-body {
   padding: 10px 2px;
@@ -262,48 +140,7 @@
   text-align: left;
   padding: 4px 10px 4px 0;
 }
-@media (min-width: 621px) and (max-width: 1000px) {
-  .app-shell:has(.tag-navigation, .directory-page) .sidebar {
-    width: 64px;
-    padding: 20px 7px 0;
-  }
-  .app-shell:has(.tag-navigation, .directory-page)
-    .sidebar
-    :is(
-      .brand > span:last-child,
-      .sidebar-label,
-      .main-nav > a > span,
-      .sidebar-section,
-      .playlist-nav,
-      .user-card > div,
-      .settings-link > svg:last-child
-    ) {
-    display: none;
-  }
-  .app-shell:has(.tag-navigation, .directory-page) .sidebar :is(.main-nav a, .settings-link, .brand, .user-card) {
-    justify-content: center;
-  }
-  .app-shell:has(.tag-navigation, .directory-page) .settings-link {
-    font-size: 0;
-    gap: 0;
-  }
-  .app-shell:has(.tag-navigation, .directory-page) .youtube-sync-notices > summary {
-    justify-content: center;
-  }
-  .app-shell:has(.tag-navigation, .directory-page) .youtube-sync-notices > summary > span:not(.youtube-sync-count) {
-    display: none;
-  }
-  .app-shell:has(.tag-navigation, .directory-page) .user-card {
-    flex-wrap: wrap;
-  }
-  .app-shell:has(.tag-navigation, .directory-page) .main-content {
-    margin-left: 64px;
-    width: calc(100% - 64px);
-    padding: 0 15px;
-  }
-}
 @media (prefers-reduced-motion: reduce) {
-  .tag-navigation *,
   .entry-tags * {
     animation: none !important;
     transition: none !important;

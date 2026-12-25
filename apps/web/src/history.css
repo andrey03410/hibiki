@@ -79,7 +79,7 @@
   padding: 8px;
   border-bottom: 1px solid var(--border);
   text-align: start;
-  font-size: 12px;
+  font-size: 13.5px;
 }
 
 .history-table :is(time, th) {
@@ -116,8 +116,8 @@
 }
 
 .history-notice {
-  background: #cc935710;
-  border-color: #cc93574d;
+  background: color-mix(in oklab, var(--warn) 8%, transparent);
+  border-color: var(--line-2);
 }
 
 .history-agent {
@@ -137,5 +137,5 @@
 }
 
 .history-settings .history-danger {
-  color: #ffc2cb;
+  color: var(--danger);
 }

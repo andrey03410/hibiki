@@ -9,6 +9,26 @@ import type { AudioCoverage } from "./audio-delivery";
 
 const seekKeys = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"];
 
+/** The gas follows the sound every frame but repaints only when it moves by half a pixel. */
+function useGasLevel() {
+  const host = useRef<HTMLSpanElement>(null);
+  const width = useRef(0);
+  const shown = useRef(-1);
+  useLayoutEffect(() => {
+    if (!host.current || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => { width.current = entry!.contentRect.width; });
+    observer.observe(host.current);
+    return () => observer.disconnect();
+  }, []);
+  const paint = (percent: number) => {
+    const step = width.current ? 50 / width.current : 0;
+    if (percent && percent < 100 && Math.abs(percent - shown.current) < step) return;
+    shown.current = percent;
+    host.current?.style.setProperty("--progress", `${percent}%`);
+  };
+  return [host, paint] as const;
+}
+
 export type BufferedRanges = [number, number][];
 export function playbackBuffer(native: BufferedRanges, coverage: AudioCoverage | undefined, duration: number): BufferedRanges {
   if (!coverage || duration <= 0) return native;
@@ -42,6 +62,7 @@ export function PlaybackSeekBar({
   onScrubEnd: () => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
+  const [host, level] = useGasLevel();
   const scrubbing = useRef(false);
   const canSeek = Number.isFinite(duration) && duration > 0;
   const value = canSeek ? Math.max(0, Math.min(position, duration)) : 0;
@@ -56,7 +77,7 @@ export function PlaybackSeekBar({
     if (!element || !Number.isFinite(seconds)) return;
     const value = canSeek ? Math.max(0, Math.min(seconds, duration)) : 0;
     element.value = String(value);
-    element.style.setProperty("--progress", `${canSeek ? value / duration * 100 : 0}%`);
+    level(canSeek ? value / duration * 100 : 0);
   }
   useLayoutEffect(() => {
     if (!scrubbing.current) paint(moving && clock ? clock.read() : value);
@@ -75,10 +96,13 @@ export function PlaybackSeekBar({
     scrubbing.current = false;
     onScrubEnd();
   }
+  // --progress lives in the ref painter: a render between samples must not pull the gas back.
   return (
+    <span ref={host} className={`gas-range playback-gas ${className ?? ""}`} style={{ "--buffer-end": `${bufferEnd}%` } as CSSProperties}>
+    <span className="gas still" aria-hidden="true"><s /><b /></span><i aria-hidden="true" />
     <input
       ref={input}
-      className={`playback-seek ${className ?? ""}`}
+      className="playback-seek"
       type="range"
       aria-label="Позиция воспроизведения"
       aria-valuetext={valueText}
@@ -110,9 +134,8 @@ export function PlaybackSeekBar({
         paint(next);
         onSeek(next);
       }}
-      style={{ "--progress": canSeek ? `${value / duration * 100}%` : "0%",
-        "--buffer-end": `${bufferEnd}%` } as CSSProperties}
     />
+    </span>
   );
 }
 
@@ -124,9 +147,11 @@ export function PlaybackVolume({volume, onVolume, onMute, compact = false}: {
   const mute = volume ? "Выключить звук" : "Включить звук";
   const controls = <>
     <button type="button" className="icon-button" aria-label={mute} title={`${mute} (M)`} onClick={onMute}><Icon size={19} /></button>
-    <input aria-label="Громкость" title="Громкость (↑/↓)" aria-valuetext={`${percent}%`} type="range"
-      min="0" max="100" step="1" value={percent} onChange={event => onVolume(event.currentTarget.valueAsNumber / 100)}
-      style={{ "--progress": `${percent}%` } as CSSProperties} />
+    <span className="gas-range volume-gas" style={{ "--progress": `${percent}%` } as CSSProperties}>
+      <span className="gas slim still" aria-hidden="true"><b /></span><i aria-hidden="true" />
+      <input aria-label="Громкость" title="Громкость (↑/↓)" aria-valuetext={`${percent}%`} type="range"
+        min="0" max="100" step="1" value={percent} onChange={event => onVolume(event.currentTarget.valueAsNumber / 100)} />
+    </span>
   </>;
   return compact ? <div className="mini-volume" role="group" aria-label="Громкость">{controls}</div> : controls;
 }

@@ -11,6 +11,7 @@ import { availableRows, currentSharedEntries, readOwnedRows, readPlaylistScope, 
 import { readPlaylistShuffle, shuffledStart, shuffledStartIndex, usePlaylistShuffle } from "./playlist-shuffle";
 import { isClosedShare } from "./sharing-model";
 import { pollWhileVisible } from "./use-sharing-request";
+import { Page } from "./design/scene";
 import { Button, ErrorMessage, useData } from "./WorkspaceUi";
 
 type Commands = ReturnType<typeof usePlayerCommands>;
@@ -31,10 +32,13 @@ export function usePlaylistLibrary() {
   }, [location.key]);
   useEffect(() => () => command.current?.abort(), []);
 
-  async function launch(target: PlaylistTarget, player: Commands) {
+  /** `stay` plays without leaving the page (side panel); otherwise the library opens on the playlist. */
+  async function launch(target: PlaylistTarget, player: Commands, { stay = false, shuffled }: { stay?: boolean; shuffled?: boolean } = {}) {
     command.current?.abort();
     const controller = new AbortController();
-    command.current = reading.current = controller;
+    command.current = controller;
+    // Leaving the page cancels an opening playlist, but not one started from the side panel.
+    reading.current = stay ? undefined : controller;
     const isCurrent = () => !controller.signal.aborted;
     setPending(target);
     setError("");
@@ -42,13 +46,18 @@ export function usePlaylistLibrary() {
       const next = await readPlaylistScope(target, controller.signal);
       if (!isCurrent()) return;
       reading.current = undefined;
-      firstVisit.current = next;
-      setScope(next);
-      navigate("/");
-      window.scrollTo(0, 0);
+      if (!stay) {
+        firstVisit.current = next;
+        setScope(next);
+        navigate("/");
+        window.scrollTo(0, 0);
+      }
       const entries = availableRows(next.initialRows);
-      if (!entries.length) return;
-      const shuffle = readPlaylistShuffle(next.id);
+      if (!entries.length) {
+        if (stay) setError(next.closed ? "Доступ к плейлисту закрыт." : "В плейлисте пока нет записей.");
+        return;
+      }
+      const shuffle = shuffled ?? readPlaylistShuffle(next.id);
       if (next.kind === "saved") {
         await player.playShared(savedPlaylistPath(next.id), entries, shuffledStartIndex(entries.length, shuffle), () => currentSharedEntries(next),
           { fromLibrary: true, isCurrent, shuffle });
@@ -223,13 +232,11 @@ export function ScopedPlaylistPage({scope, clear, firstVisit}: {
     }
   }
   const noSound = rows.length === scope.order.length && rows.length > 0 && !rows.some(item => item && !soundUnavailableReason(item));
-  return <section className="sharing-page">
-    <div className="page-top"><span className="breadcrumb">Медиатека</span>
-      <button type="button" className="text-button" onClick={clear}><ArrowLeft size={14} />Вся медиатека</button>
-    </div>
-    <div className="title-row"><h1>{scope.title}</h1>
+  return <Page className="sharing-page" head={<>
+    <button type="button" className="back-link" onClick={clear}><ArrowLeft size={16} />Вся медиатека</button>
+    <header className="page-head"><div><h1>{scope.title}</h1></div>
       {!closed && scope.order.length > 1 && <PlaylistShuffleButton {...shuffle} />}
-    </div>
+    </header></>}>
     <ErrorMessage error={error} />
     {saved && error && <Button className="subtle" onClick={() => void refreshShared()}>Повторить</Button>}
     {saved && !closed && !rows.length && !!scope.order.length && !error && <div className="loading-inline" role="status"><LoaderCircle size={16} className="spin" />Проверяем доступ…</div>}
@@ -245,7 +252,7 @@ export function ScopedPlaylistPage({scope, clear, firstVisit}: {
     {hasMore && <div ref={sentinel}>
       <Button className="subtle" busy={loading} onClick={() => void loadMore()}>Показать ещё</Button>
     </div>}
-  </section>;
+  </Page>;
 }
 
 /** Shuffles the playback order of a playlist; pressed again, returns its own order. */
