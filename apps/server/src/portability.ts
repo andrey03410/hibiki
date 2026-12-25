@@ -181,7 +181,8 @@ const manifestV1 = z
   })
   .strict();
 const rolesSchema = z.object({
-  sound: z.object({ sourceId: id, fileId: id.optional() }).strict(),
+  // Absent for a clip over the author's sound of a received record: the archive holds no shared files.
+  sound: z.object({ sourceId: id, fileId: id.optional() }).strict().optional(),
   visual: z.object({ trackId: id }).strict(),
 }).strict();
 const trackSchema = z.object({
@@ -503,7 +504,8 @@ export async function buildExportPlan(db: Db, ownerId: string, storageRoot: stri
   const tracks = new Map(orderedItems.flatMap(item => {
     const pair = item.visual;
     if (!pair) return [];
-    if (pair.visualTrack.ownerId !== ownerId || !item.sources.some(source => source.id === pair.soundSourceId && source.ownerId === ownerId))
+    if (pair.visualTrack.ownerId !== ownerId || (pair.soundSourceId !== null &&
+      !item.sources.some(source => source.id === pair.soundSourceId && source.ownerId === ownerId)))
       throw new Error("Дорожки принадлежат другой записи или владельцу");
     if (pair.soundFileId) usedFiles.add(pair.soundFileId);
     if (pair.visualTrack.streamIndex === null || originals.has(pair.visualTrack.fileId)) usedFiles.add(pair.visualTrack.fileId);
@@ -645,7 +647,8 @@ export async function buildExportPlan(db: Db, ownerId: string, storageRoot: stri
         ? { listeningSummary: history.get(item.id)! }
         : {}),
       ...(item.visual && { roles: {
-        sound: { sourceId: item.visual.soundSourceId, ...(item.visual.soundFileId && { fileId: item.visual.soundFileId }) },
+        ...(item.visual.soundSourceId !== null && {
+          sound: { sourceId: item.visual.soundSourceId, ...(item.visual.soundFileId && { fileId: item.visual.soundFileId }) } }),
         visual: { trackId: item.visual.visualTrackId },
       } }),
       sources: item.sources.map((s) => ({
@@ -710,7 +713,7 @@ export async function buildExportPlan(db: Db, ownerId: string, storageRoot: stri
       for (const source of sources) if (source.fileId) keptFiles.add(source.fileId);
       const roles = card.roles;
       const visual = roles && trackById.get(roles.visual.trackId);
-      if (roles && visual && entries.has(visual.fileId) && sources.some(source => source.id === roles.sound.sourceId)
+      if (roles?.sound && visual && entries.has(visual.fileId) && sources.some(source => source.id === roles.sound!.sourceId)
         && (!roles.sound.fileId || entries.has(roles.sound.fileId))) {
         keptTracks.add(visual.id);
         keptFiles.add(visual.fileId);
@@ -883,7 +886,8 @@ function validateReferences(manifest: PortableManifest): PortableManifest {
       if (!roles) continue;
       requireRef(trackIds, roles.visual.trackId);
       used.add(roles.visual.trackId);
-      if (!sources.find(source => source.id === roles.sound.sourceId && source.provider === "local")?.fileId)
+      if (!roles.sound) continue;
+      if (!sources.find(source => source.id === roles.sound!.sourceId && source.provider === "local")?.fileId)
         throw new Error("Звуковой источник не принадлежит записи или не имеет файла");
       if (roles.sound.fileId) usedFiles.add(roles.sound.fileId);
       if (roles.sound.fileId && media.get(roles.sound.fileId)?.kind !== "audio")
@@ -1181,10 +1185,13 @@ export async function checkArchive(
     }
     for (const { id, roles, sources } of manifest.items) {
       if (!roles) continue;
-      const original = resources.get(sources.find(s => s.id === roles.sound.sourceId)!.fileId!);
-      const sound = roles.sound.fileId ? resources.get(roles.sound.fileId) : original;
-      if (!original || !sound) missingRoles.push({ itemId: id, role: "sound" });
-      if (original?.hasAudio === false || sound?.hasAudio === false) throw new Error("В звуковом источнике нет аудио");
+      if (roles.sound) {
+        const { sourceId, fileId } = roles.sound;
+        const original = resources.get(sources.find(s => s.id === sourceId)!.fileId!);
+        const sound = fileId ? resources.get(fileId) : original;
+        if (!original || !sound) missingRoles.push({ itemId: id, role: "sound" });
+        if (original?.hasAudio === false || sound?.hasAudio === false) throw new Error("В звуковом источнике нет аудио");
+      }
       if (!resources.get(tracks.get(roles.visual.trackId)!.fileId)) missingRoles.push({ itemId: id, role: "visual" });
     }
   }
@@ -1510,8 +1517,10 @@ export async function applyArchive(
         const roles = item.roles;
         if (!roles) continue;
         rolesByItem.set(item.id, roles);
-        const original = item.sources.find(s => s.id === roles.sound.sourceId)!.fileId!;
-        for (const fileId of new Set([original, roles.sound.fileId ?? original])) {
+        const { sound } = roles;
+        if (!sound) continue;
+        const original = item.sources.find(s => s.id === sound.sourceId)!.fileId!;
+        for (const fileId of new Set([original, sound.fileId ?? original])) {
           const actual = await actualResource(fileId);
           if (!actual) continue;
           let info = sounds.get(fileId);
@@ -1519,7 +1528,7 @@ export async function applyArchive(
             info = await inspectFile(actual, { signal, standalone: true });
             sounds.set(fileId, info);
           }
-          if (!info.hasAudio || (fileId === roles.sound.fileId && info.kind !== "audio"))
+          if (!info.hasAudio || (fileId === sound.fileId && info.kind !== "audio"))
             throw new Error("Файл звуковой роли не содержит подходящую аудиодорожку");
         }
       }
@@ -1849,8 +1858,8 @@ export async function applyArchive(
                 create: { id: randomUUID(), ownerId, signature: identity, fileId: fileIds.get(track.fileId)!, duration: track.duration, streamIndex },
                 update: {},
               });
-              const data = { soundSourceId: sourceIds.get(roles.sound.sourceId)!, visualTrackId: visual.id,
-                soundFileId: roles.sound.fileId ? fileIds.get(roles.sound.fileId)! : null };
+              const data = { soundSourceId: roles.sound ? sourceIds.get(roles.sound.sourceId)! : null, visualTrackId: visual.id,
+                soundFileId: roles.sound?.fileId ? fileIds.get(roles.sound.fileId)! : null };
               await tx.itemVisual.upsert({ where: { itemId: newId }, create: { itemId: newId, ...data }, update: data });
               await tx.item.update({ where: { id: newId }, data: { visualRevision: { increment: 1 } } });
               await cleanupPreviousVisual(tx, ownerId, old);

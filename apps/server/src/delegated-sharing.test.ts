@@ -130,8 +130,9 @@ describe("delegated playlist listening", () => {
       await expect(shares.file(listener, ref, source.id)).rejects.toMatchObject({ status: 404 });
       await expect(shares.artworkOrigin(listener, ref)).rejects.toMatchObject({ status: 404 });
     }
-    expect(await shares.copySource(curator, borrowed.id)).toMatchObject({ provider: "local" });
+    await expect(shares.copySource(curator, borrowed.id)).rejects.toMatchObject({ status: 403, code: "share_copy_forbidden" });
     await shares.updateLink(author, grant.id, { allowReshare: true });
+    expect(await shares.copySource(curator, borrowed.id)).toMatchObject({ provider: "local" });
     await playlist(curator, [last.id, borrowed.id, first.id], mix.id);
     expect((await shares.openSaved(listener, saved.id)).positions).toEqual([last.id, borrowed.id, first.id]);
     await shares.revoke(curator, link.id);

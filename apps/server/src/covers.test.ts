@@ -1,0 +1,179 @@
+import { execFile } from "node:child_process";
+import { mkdir, readdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import ffmpeg from "ffmpeg-static";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createApp } from "./app";
+import { pruneArtworkCache } from "./artwork";
+import { mediaBytes } from "./kaname";
+import { testContext } from "./test-utils";
+
+let ctx: Awaited<ReturnType<typeof testContext>>;
+let app: Awaited<ReturnType<typeof createApp>>;
+let endpoint: string, client: Client;
+beforeEach(async () => {
+  ctx = await testContext();
+  app = await createApp({ db: ctx.db, storageRoot: ctx.root });
+  endpoint = await app.listen({ host: "127.0.0.1", port: 0 });
+  client = await connect(ctx.userId);
+});
+afterEach(async () => { await client.close(); await app.close(); await ctx.close(); });
+
+async function connect(userId: string) {
+  const { token } = await app.auth.createToken(userId, "covers");
+  const next = new Client({ name: "covers", version: "1" });
+  await next.connect(new StreamableHTTPClientTransport(new URL("/mcp", endpoint), { requestInit: { headers: { authorization: "Bearer " + token } } }));
+  return next;
+}
+async function call(name: string, args: Record<string, unknown>, who = client) {
+  const result = await who.callTool({ name, arguments: args });
+  const value = JSON.parse((result.content as { text: string }[])[0].text);
+  if (result.isError) throw Object.assign(new Error(value.error.message), value.error);
+  return value;
+}
+async function picture(color: string, size = "2000x1000", name = color + ".png") {
+  const path = join(ctx.root, name);
+  await promisify(execFile)(String(ffmpeg), ["-loglevel", "error", "-f", "lavfi", "-i", `color=${color}:s=${size}`, "-frames:v", "1", "-y", path]);
+  return (await import("node:fs/promises")).readFile(path);
+}
+async function send(uploadUrl: string, bytes: Uint8Array) {
+  const body = new FormData();
+  body.set("file", new Blob([new Uint8Array(bytes)]), "cover.png");
+  const response = await fetch(new URL(new URL(uploadUrl).pathname, endpoint), { method: "POST", body });
+  return { status: response.status, body: await response.json() as any };
+}
+async function change(target: object, bytes: Uint8Array, who = client) {
+  const { uploads: [{ uploadUrl }] } = await call("cover_upload_begin", { covers: [target] }, who);
+  return send(uploadUrl, bytes);
+}
+async function get(userId: string, url: string) {
+  return app.inject({ url, headers: { cookie: "hibiki_session=" + await app.auth.createSession(userId) } });
+}
+const youtube = async (owner: string, externalId: string) =>
+  (await ctx.library.upsertYoutube(owner, { externalId, title: externalId, thumbnail: `https://i.ytimg.com/vi/${externalId}/hqdefault.jpg` })).item;
+const width = (webp: Buffer) => webp.toString("latin1", 12, 16) === "VP8 " ? webp.readUInt16LE(26) & 0x3fff : 1 + (webp.readUIntLE(webp.indexOf("VP8X") + 12, 3));
+const covers = () => ctx.db.cover.count();
+
+describe("own covers through MCP", () => {
+  it("puts one picture on several records and a playlist and serves it everywhere", async () => {
+    const a = await youtube(ctx.userId, "aaaaaaaaaaa"), b = await youtube(ctx.userId, "bbbbbbbbbbb");
+    const list = await ctx.library.savePlaylist(ctx.userId, { title: "P", definition: { version: 1, sort: "source", rule: { type: "items", ids: [a.id] } } });
+    const before = await mediaBytes(ctx.db, ctx.userId);
+    const result = await change({ itemIds: [a.id, b.id], playlistIds: [list.id] }, await picture("red"));
+    expect(result).toMatchObject({ status: 200, body: { ok: true, itemIds: [a.id, b.id], playlistIds: [list.id] } });
+    expect(await covers()).toBe(1);
+    expect(await mediaBytes(ctx.db, ctx.userId) - before).toBe(result.body.bytes);
+    const card = await call("media_get", { itemId: a.id });
+    expect(card.coverUrl).toMatch(new RegExp(`^/api/items/${a.id}/artwork\\?v=[a-f0-9]{64}$`));
+    expect(card.sources[0].thumbnail).toBe(card.coverUrl);
+    const full = await get(ctx.userId, card.coverUrl);
+    expect(full).toMatchObject({ statusCode: 200, headers: { "content-type": "image/webp", "cache-control": expect.stringContaining("immutable") } });
+    expect(width(full.rawPayload)).toBe(1280);
+    const thumb = await get(ctx.userId, card.coverUrl + "&size=thumb");
+    expect(thumb.rawPayload.length).toBeLessThan(full.rawPayload.length + 1);
+    const playlist = await ctx.library.getPlaylist(ctx.userId, list.id);
+    expect((await get(ctx.userId, playlist.coverUrl!)).rawPayload).toEqual(full.rawPayload);
+    // Large and small pages build the cards through different queries.
+    for (const ids of [[a.id], Array(30).fill(a.id)])
+      expect((await ctx.db.$transaction(tx => ctx.library.itemWindow(tx, ctx.userId, ids)))[0].coverUrl).toBe(card.coverUrl);
+    const overview = (await get(ctx.userId, "/api/library/overview?playlists=summary")).json();
+    expect(overview.playlists[0].coverUrls[0]).toBe(playlist.coverUrl + "&size=cover");
+    await ctx.db.user.delete({ where: { id: ctx.userId } });
+    expect(await covers()).toBe(0);
+    await ctx.db.user.create({ data: { id: ctx.userId, login: "alice", passwordHash: "test" } });
+  });
+
+  it("replaces, clears and forgets unused pictures", async () => {
+    const a = await youtube(ctx.userId, "aaaaaaaaaaa"), b = await youtube(ctx.userId, "bbbbbbbbbbb");
+    await change({ itemIds: [a.id, b.id] }, await picture("red"));
+    const first = (await call("media_get", { itemId: a.id })).coverUrl;
+    await get(ctx.userId, first + "&size=thumb");
+    await change({ itemIds: [a.id] }, await picture("blue"));
+    expect((await call("media_get", { itemId: a.id })).coverUrl).not.toBe(first);
+    expect(await covers()).toBe(2);
+    await call("cover_clear", { itemIds: [b.id] });
+    expect(await covers()).toBe(1);
+    const card = await call("media_get", { itemId: b.id });
+    expect(card.coverUrl).toBeUndefined();
+    expect(card.sources[0].thumbnail).toContain("i.ytimg.com");
+    await pruneArtworkCache(ctx.db, ctx.root);
+    const cache = join(ctx.root, "cache", "artwork", ctx.userId);
+    await mkdir(cache, { recursive: true });
+    expect((await readdir(cache)).filter(name => first.includes(name.slice(0, 64)))).toEqual([]);
+    await ctx.library.deleteItem(ctx.userId, a.id);
+    expect(await covers()).toBe(0);
+  });
+
+  it("shows the same picture again after it was cleared while its page was loading", async () => {
+    const songs = await Promise.all(Array.from({ length: 6 }, (_, i) => youtube(ctx.userId, "aaaaaaaaaa" + i)));
+    const colors = await Promise.all(songs.map((_, i) => picture("0x" + (i + 1) + "0" + (i + 1) + "0ff", "1200x1200", i + ".png")));
+    const targets = songs.map(song => ({ itemIds: [song.id] }));
+    await Promise.all(targets.map((target, i) => change(target, colors[i]!)));
+    const urls = await Promise.all(songs.map(async song => (await call("media_get", { itemId: song.id })).coverUrl + "&size=cover"));
+    const cookie = "hibiki_session=" + await app.auth.createSession(ctx.userId);
+    const load = () => Promise.all(urls.map(async url => (await app.inject({ url, headers: { cookie } })).statusCode));
+    const loading = load();
+    await call("cover_clear", { itemIds: songs.map(song => song.id) });
+    await loading;
+    // The row disappears between the check and the read, as in the race above.
+    const { ArtworkService } = await import("./artwork");
+    const service = new ArtworkService(ctx.db, ctx.root) as any;
+    const id = new URL(urls[0]!, "http://x").searchParams.get("v")!;
+    await expect(service.own(ctx.userId, id, "cover")).rejects.toMatchObject({ code: "artwork_not_found" });
+    await Promise.all(targets.map((target, i) => change(target, colors[i]!)));
+    expect(await load()).toEqual(songs.map(() => 200));
+    expect((await service.own(ctx.userId, id, "cover")).mime).toBe("image/webp");
+  });
+
+  it("accepts a batch of large files sent at once", async () => {
+    const songs = await Promise.all(Array.from({ length: 40 }, (_, i) => youtube(ctx.userId, "bbbbbbbbb" + String(i).padStart(2, "0"))));
+    const { uploads } = await call("cover_upload_begin", { covers: songs.map(song => ({ itemIds: [song.id] })) });
+    // Valid PNG followed by padding: big uploads, cheap pictures.
+    const body = Buffer.concat([await picture("green", "64x64"), Buffer.alloc(4 * 1024 ** 2)]);
+    const results = await Promise.all(uploads.map((upload: { uploadUrl: string }) => send(upload.uploadUrl, body)));
+    expect(results.map(result => result.status)).toEqual(songs.map(() => 200));
+    expect(await ctx.db.item.count({ where: { coverId: { not: null } } })).toBe(40);
+    expect(await covers()).toBe(1);
+  });
+
+  it("refuses foreign targets, bad files and used links", async () => {
+    const stranger = ctx.otherUserId;
+    const own = await youtube(ctx.userId, "aaaaaaaaaaa"), foreign = await youtube(stranger, "bbbbbbbbbbb");
+    await expect(call("cover_upload_begin", { covers: [{ itemIds: [own.id, foreign.id] }] })).rejects.toMatchObject({ code: "item_not_found" });
+    await expect(call("cover_upload_begin", { covers: [{}] })).rejects.toMatchObject({ code: "cover_target" });
+    await expect(call("cover_clear", { playlistIds: ["nope"] })).rejects.toMatchObject({ code: "playlist_not_found" });
+    const svg = await change({ itemIds: [own.id] }, Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'/>"));
+    expect(svg).toMatchObject({ status: 422, body: { error: { code: "cover_format" } } });
+    const broken = await change({ itemIds: [own.id] }, Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]));
+    expect(broken).toMatchObject({ status: 422, body: { error: { code: "cover_unreadable" } } });
+    expect(await change({ itemIds: [own.id] }, Buffer.alloc(11 * 1024 ** 2))).toMatchObject({ status: 413 });
+    const { uploads: [{ uploadUrl }] } = await call("cover_upload_begin", { covers: [{ itemIds: [own.id] }] });
+    expect((await send(uploadUrl, await picture("red"))).status).toBe(200);
+    expect((await send(uploadUrl, await picture("red"))).status).toBe(401);
+    const url = (await call("media_get", { itemId: own.id })).coverUrl;
+    expect((await get(stranger, url)).statusCode).toBe(404);
+  });
+
+  it("shows the author's cover by link, and the recipient's own one only to them", async () => {
+    const friend = ctx.otherUserId;
+    const own = await youtube(ctx.userId, "aaaaaaaaaaa");
+    await change({ itemIds: [own.id] }, await picture("red"));
+    const link = await app.sharing.create(ctx.userId, "item", own.id);
+    const token = link.url!.split("/").at(-1)!;
+    const opened = (await app.sharing.open(friend, token)).items[0];
+    expect(opened.sources[0].thumbnail).toMatch(/\/artwork$/);
+    const authors = await get(friend, opened.sources[0].thumbnail!);
+    expect(authors.statusCode).toBe(200);
+    const saved = await app.sharing.save(friend, token);
+    const other = await connect(friend);
+    expect(await change({ itemIds: [saved.id] }, await picture("blue"), other)).toMatchObject({ status: 200 });
+    const card = await call("media_get", { itemId: saved.id }, other);
+    await other.close();
+    expect(card.sources[0].thumbnail).toBe(card.coverUrl);
+    expect((await get(friend, card.coverUrl)).rawPayload).not.toEqual(authors.rawPayload);
+    expect((await get(friend, opened.sources[0].thumbnail!)).rawPayload).toEqual(authors.rawPayload);
+  });
+});

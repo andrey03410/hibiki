@@ -349,7 +349,7 @@ describe("media sharing", () => {
     expect((await asBob({ url: stream })).statusCode).toBe(200);
     expect((await app.inject({ method: "DELETE", url: "/api/share-links/" + second.id, cookies: alice })).statusCode).toBe(200);
     expect((await asBob({ url: received.sources[0].streamUrl! })).statusCode).toBe(200);
-    expect((await asBob({ method: "POST", url: "/api/share-links", payload: { kind: "item", targetId: track.id } })).statusCode).toBe(404);
+    expect((await asBob({ method: "POST", url: "/api/share-links", payload: { kind: "item", targetId: track.id } })).statusCode).toBe(403);
 
     await ctx.library.deletePlaylist(ctx.userId, playlist.id);
     expect((await asBob({ url: received.sources[0].streamUrl! })).statusCode).toBe(404);

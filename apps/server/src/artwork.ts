@@ -19,6 +19,8 @@ type ArtworkSize = NonNullable<z.infer<typeof artworkQuery>["size"]>;
 const renditions = {
   thumb: { pixels: 96, quality: 72, maxBytes: 32 * 1024 },
   cover: { pixels: 640, quality: 80, maxBytes: 768 * 1024 },
+  /** What an own cover keeps instead of the uploaded picture. */
+  stored: { pixels: 1280, quality: 88, maxBytes: 2 * 1024 ** 2 },
 };
 // Two 100-item pages can arrive together over HTTP/2 during a fast scroll.
 const maxQueuedFiles = 256;
@@ -31,7 +33,7 @@ interface Artwork {
 }
 
 // The embedded MIME tag is untrusted; only these raster signatures are served.
-function imageMime(bytes: Buffer): Artwork["mime"] | undefined {
+export function imageMime(bytes: Buffer): Artwork["mime"] | undefined {
   if (
     bytes.length >= 3 &&
     bytes.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))
@@ -113,7 +115,7 @@ async function readArtwork(path: string): Promise<Artwork | undefined> {
   }
 }
 
-async function makeRendition(original: Artwork, size: ArtworkSize): Promise<Artwork | undefined> {
+export async function makeRendition(original: Artwork, size: keyof typeof renditions): Promise<Artwork | undefined> {
   const { pixels, quality, maxBytes } = renditions[size];
   const codec = { "image/jpeg": "mjpeg", "image/png": "png", "image/webp": "webp" }[original.mime];
   const encoding = runFfmpeg(String(ffmpeg), [
@@ -245,6 +247,7 @@ export async function pruneArtworkCache(db: Db, root: string) {
     const used = new Set((await db.mediaFile.findMany({
       where: {ownerId, sources: { some: { ownerId } }}, select: {hash: true},
     })).map(f => f.hash));
+    for (const { id } of await db.cover.findMany({ where: { ownerId }, select: { id: true } })) used.add(id);
     for (const file of await readdir(directory, {withFileTypes: true})) {
       if (!file.isFile()) continue;
       const match = /^([a-f0-9]{64})-(?:thumb|cover)\.(?:webp|none)$/.exec(file.name);
@@ -269,6 +272,27 @@ export class ArtworkService {
     private storageRoot: string,
   ) {}
 
+  private async own(ownerId: string, id: string, size?: ArtworkSize): Promise<Artwork> {
+    const original = () => this.originals.get(id, async () => {
+      const cover = await this.db.cover.findFirst({ where: { id, ownerId }, select: { image: true } });
+      // Thrown, not returned: the picture may come back under the same id, so its absence must not be cached.
+      invariant(cover, 404, "artwork_not_found", "Обложка не найдена");
+      return { mime: "image/webp", bytes: Buffer.from(cover.image) };
+    });
+    const result = size
+      ? await this.renditions[size].get(id, () => diskRendition(this.storageRoot, ownerId, id, size, original))
+      : await original();
+    invariant(result, 404, "artwork_not_found", "Обложка не найдена");
+    return { ...result, version: id };
+  }
+
+  async playlist(ownerId: string, playlistId: string, size?: ArtworkSize) {
+    const playlist = await this.db.playlist.findFirst({ where: { id: playlistId, ownerId }, select: { coverId: true } });
+    invariant(playlist, 404, "playlist_not_found", "Плейлист не найден");
+    invariant(playlist.coverId, 404, "artwork_not_found", "Обложка не найдена");
+    return this.own(ownerId, playlist.coverId, size);
+  }
+
   async get(ownerId: string, itemId: string, size?: ArtworkSize): Promise<Artwork> {
     // Never authorize through the cache: ownership is checked on every request.
     const item = await this.db.item.findFirst({
@@ -281,6 +305,7 @@ export class ArtworkService {
       },
     });
     invariant(item, 404, "item_not_found", "Медиа не найдено");
+    if (item.coverId) return this.own(ownerId, item.coverId, size);
     // The original retains its cover even when a prepared audio copy has none.
     // An audio source can belong to a video item, e.g. a YouTube audio download.
     const sources = item.sources.sort(

@@ -103,9 +103,14 @@ export interface SourceDto {
   externalUse?: true;
 }
 export interface ItemDto {
+  /** Own cover set by the owner; without it the cover comes from the file or the video. */
+  coverUrl?: string;
   audioQuality?: ItemAudioQualityDto;
   visualRevision?: number;
-  visual?: { available?: boolean; streamUrl: string; duration: number; soundSourceId: string; revision: number };
+  /** An own clip whose sound (the author's file of a received record) is closed now. It stays hidden, but can be cleared. */
+  clipWithoutSound?: true;
+  /** `shared` marks a clip of the author of a received record; an own clip replaces it for this owner only. */
+  visual?: { available?: boolean; shared?: true; streamUrl: string; duration: number; soundSourceId: string; revision: number };
   id: string;
   title: string;
   originalTitle: string;
@@ -119,7 +124,8 @@ export interface ItemDto {
   performance?: Performance;
   voices?: Voice[];
   preferredSourceId?: string;
-  shared?: { sharedBy: string; available: boolean; delegated?: true };
+  /** `reshare`: the author lets this owner pass the record on and make a local copy of about `copyBytes`. */
+  shared?: { sharedBy: string; available: boolean; delegated?: true; reshare?: true; copyBytes?: number };
   /** Projects of connected services that use this recording (feature 31). */
   externalUses?: ExternalUseDto[];
 }
@@ -193,6 +199,8 @@ export interface PlaylistDto {
   createdAt: string;
   updatedAt: string;
   youtubeLinked?: boolean;
+  /** Own cover set by the owner; without it the playlist shows covers of its tracks. */
+  coverUrl?: string;
 }
 export interface JobDto {
   id: string;

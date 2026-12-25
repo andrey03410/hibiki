@@ -66,7 +66,7 @@ it("shows the permission scope and distinguishes blocked positions from missing 
   expect(html).toMatch(/разрешение автора[^<]*<\/dt><dd>57/i);
   expect(html).toMatch(/оригинал недоступен[^<]*<\/dt><dd>1/i);
   expect(html).toMatch(/<input[^>]*type="checkbox"(?![^>]*checked)[^>]*>/);
-  expect(html).toContain("Разрешить слушать в плейлистах других пользователей");
+  expect(html).toContain("Разрешить делиться дальше и сохранять копию");
   expect(html).toMatch(/вошедш/i);
   expect(html).toMatch(/уже выданным и будущим ссылкам/);
   expect(fields(true)).toMatch(/<input[^>]*type="checkbox"[^>]*checked/);

@@ -76,3 +76,12 @@ it("leaves offscreen thumbnail requests unscheduled until their rows approach th
     vi.unstubAllGlobals();
   }
 });
+
+it("shows an own cover instead of the YouTube or the author's picture", () => {
+  const thumbnail = "/api/items/music/artwork?v=" + "a".repeat(64);
+  for (const source of [
+    { provider: "youtube" as const, externalId: "abcdefghijk", thumbnail },
+    { provider: "local" as const, shared: true as const, thumbnail },
+  ]) expect(renderToStaticMarkup(createElement(ItemArtwork, { kind: "video", source })))
+    .toContain(`src="${thumbnail}&amp;size=thumb"`);
+});

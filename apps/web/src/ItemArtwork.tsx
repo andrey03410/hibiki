@@ -13,10 +13,11 @@ export function artworkUrl(source: Props["source"], size: NonNullable<Props["siz
   if (!source?.thumbnail) return;
   if (source.shared && /^\/api\/(?:(?:shared|shared-playlists)\/[\w-]+\/items|shared-items)\/[\w-]+\/artwork$/.test(source.thumbnail))
     return `${source.thumbnail}?size=${size}`;
+  // An own cover replaces the picture of any source.
+  if (/^\/api\/items\/[\w-]+\/artwork(?:\?v=[a-f0-9]{64})?$/.test(source.thumbnail))
+    return `${source.thumbnail}${source.thumbnail.includes("?") ? "&" : "?"}size=${size}`;
   if (source.provider === "youtube" && /^[\w-]{11}$/.test(source.externalId ?? ""))
     return `https://i.ytimg.com/vi/${source.externalId}/${size === "cover" ? "sddefault" : "default"}.jpg`;
-  if (source.provider === "local" && /^\/api\/items\/[\w-]+\/artwork(?:\?v=[a-f0-9]{64})?$/.test(source.thumbnail))
-    return `${source.thumbnail}${source.thumbnail.includes("?") ? "&" : "?"}size=${size}`;
 }
 
 const youtubeSdCover = /^https:\/\/i\.ytimg\.com\/vi\/[\w-]{11}\/sddefault\.jpg$/;

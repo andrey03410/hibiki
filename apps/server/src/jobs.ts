@@ -689,6 +689,7 @@ export class JobsService {
         acknowledgeExternalUse: true,
       }, {
         signal,
+        sharing: this.sharing,
         validateAccess: async tx => {
           signal.throwIfAborted();
           invariant(await tx.job.count({ where: lease() }), 409, "job_lease", "Задание уже завершено или отменено");

@@ -1,4 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { stat } from "node:fs/promises";
+import { storagePath } from "./media";
 import { itemAudioQuality, parseStoredQuality } from "./media-quality";
 import { Prisma, type ShareLink } from "@prisma/client";
 import type {
@@ -21,6 +23,11 @@ type ValidLink = { link: ShareLink; target: LinkTarget; sharedBy: string };
 type CopySource =
   | { provider: "local"; path: string; sourceId: string; composition?: SharedComposition }
   | { provider: "youtube"; externalId: string; sourceId: string };
+/**
+ * The author's record behind a received one right now. `open`: some link still gives access;
+ * soundId: an audio track whose file is really on disk; reshare: the author lets it be passed on.
+ */
+export type ReceivedSound = { open: boolean; soundId?: string; reshare?: boolean; duration: number | null; kind: string };
 type AuthorProof = { ownerId: string; issuer: string; subject: string };
 type AuthorAccount = { login: string; kanameIssuer: string | null; kanameSubject: string | null };
 type AuthorProbe = { checkedUntil: number; allowed: boolean; pending?: Promise<boolean> };
@@ -72,7 +79,7 @@ export type SharedMediaRef =
   | { kind: "item"; id: string };
 
 const originSelect = {
-  visualRevision: true, visual: {select:visualSelect},
+  visualRevision: true, coverId: true, visual: {select:visualSelect},
   id: true,
   ownerId: true,
   title: true,
@@ -93,9 +100,11 @@ type Origin = Prisma.ItemGetPayload<{ select: typeof originSelect }>;
 type Counts = Pick<ShareLinkDto, "trackCount" | "totalCount" | "missingPermissionCount" | "unavailableCount">;
 const unknownCounts: Counts = { trackCount: null, totalCount: null, missingPermissionCount: null, unavailableCount: null };
 type Position =
-  | { access: "direct" | "delegated"; id: string; origin: Origin; sharedBy: string }
+  // overlay is the curator's own record whose clip plays over the sound of origin.
+  | { access: "direct" | "delegated"; id: string; origin: Origin; sharedBy: string; overlay?: Origin }
   | { access: "missingPermission" | "unavailable" };
 type OriginSource = Origin["sources"][number];
+const clipSelect = { itemId: true, ...visualSelect } satisfies Prisma.ItemVisualSelect;
 const includeGrants = { grants: { include: { link: true } } } as const;
 type ReceivedTrack = Prisma.SharedTrackGetPayload<{ include: typeof includeGrants }>;
 const queryBatchSize = 500;
@@ -108,8 +117,13 @@ function ownedSources(item: Origin) {
   );
 }
 
+/** The clip of a received record that takes its sound from the author's file. */
+const overSharedSound = (item: Origin) => !!item.sharedTrack && item.visual?.soundSourceId === null;
+
+// A clip over the author's sound cannot be published without the author's permission,
+// so the whole record stays borrowed. `borrowedOnly` in share-playlist-counts mirrors this.
 function shareable(item: Origin | null, ownerId: string) {
-  return item?.ownerId === ownerId && (!item.sharedTrack || ownedSources(item).length > 0);
+  return item?.ownerId === ownerId && (!item.sharedTrack || (ownedSources(item).length > 0 && !overSharedSound(item)));
 }
 
 const youtubeId = (source: OriginSource) =>
@@ -135,7 +149,7 @@ function projectedSources(item: Origin, ref: SharedMediaRef): SourceDto[] {
       streamUrl:mediaBase(ref) + "/sound/" + item.visualRevision, mime:virtual ? "audio/mp4" : audio.mime,
       bytes:Number(virtual ? original.audioViewBytes : audio.bytes),
       ...(virtual && original.audioViewStart != null && {playbackHints:{audioStart:Number(original.audioViewStart)}}),
-      thumbnail:original.kind === "audio" ? mediaBase(ref) + "/artwork" : undefined,
+      thumbnail:item.coverId || original.kind === "audio" ? mediaBase(ref) + "/artwork" : undefined,
     }];
   }
   return ownedSources(item).flatMap((source): SourceDto[] => {
@@ -146,7 +160,7 @@ function projectedSources(item: Origin, ref: SharedMediaRef): SourceDto[] {
       const externalId = youtubeId(source);
       return externalId ? [{
         id, status, externalId, provider: "youtube", shared: true,
-        thumbnail: `https://i.ytimg.com/vi/${externalId}/mqdefault.jpg`,
+        thumbnail: item.coverId ? mediaBase(ref) + "/artwork" : `https://i.ytimg.com/vi/${externalId}/mqdefault.jpg`,
       }] : [];
     }
     const base = mediaBase(ref);
@@ -157,20 +171,46 @@ function projectedSources(item: Origin, ref: SharedMediaRef): SourceDto[] {
       mime: file.mime, bytes: Number(file.bytes), hasAudio: file.hasAudio ?? undefined,
       ...playbackFields(file, `${base}/sources/${id}`),
       streamUrl: `${base}/sources/${id}`,
-      thumbnail: file.kind === "audio" ? `${base}/artwork` : undefined,
+      thumbnail: item.coverId || file.kind === "audio" ? `${base}/artwork` : undefined,
     }];
   });
+}
+
+function soundFile(origin: Origin, key: string) {
+  const file = ownedSources(origin).find(source => sourceKey(source.id) === key)?.file;
+  return origin.visual?.soundFile ?? file;
+}
+
+/** The author's sound under a recipient's clip: the preferred audio track, or the first available one. */
+function projectedSound(origin: Origin, ref: SharedMediaRef): SourceDto | undefined {
+  const sources = projectedSources(origin, ref).filter(source => source.provider === "local" && source.status === "available" &&
+    source.hasAudio !== false && (source.mime?.startsWith("audio/") || source.audioStreamUrl) &&
+    !soundFile(origin, source.id)?.path.startsWith("missing/"));
+  const preferred = origin.preferredSourceId && sourceKey(origin.preferredSourceId);
+  return sources.find(source => source.id === preferred) ?? sources[0];
+}
+
+/** Bytes a local copy takes. A picture inside a bigger video counts as the whole file, an upper bound. */
+function copyBytes(origin: Origin, ref: SharedMediaRef, ownClip: boolean) {
+  const sources = projectedSources(origin, ref).filter(source => source.provider === "local" && source.status !== "unavailable");
+  const preferred = origin.preferredSourceId && sourceKey(origin.preferredSourceId);
+  // Under an own clip the copy takes exactly the sound the clip plays over.
+  const bytes = (ownClip && projectedSound(origin, ref) || (sources.find(source => source.id === preferred) ?? sources[0]))?.bytes;
+  return bytes === undefined ? undefined
+    : bytes + (origin.visual && !ownClip ? Number(origin.visual.visualTrack.file.bytes) : 0);
 }
 
 function projectedItem(slot: Extract<Position, { origin: Origin }>, ref: SharedMediaRef, sharedAt: string): ItemDto {
   const { id, origin, sharedBy } = slot;
   const { title, duration, preferredSourceId } = origin;
-  const sources = projectedSources(origin, ref);
+  const sound = slot.overlay && projectedSound(origin, ref);
+  const sources = sound ? [sound] : projectedSources(origin, ref);
   const sharedPreferred = preferredSourceId ? sourceKey(preferredSourceId) : undefined;
   const audioQuality = itemAudioQuality(sources, sharedPreferred);
   return {
     ...(audioQuality && { audioQuality }),
-    ...visualFields(origin,mediaBase(ref),origin.visual && sources.length ? sources[0].id : undefined),
+    ...(sound ? visualFields(slot.overlay!, mediaBase(ref), sound.id, "clip")
+      : visualFields(origin,mediaBase(ref),origin.visual && sources.length ? sources[0].id : undefined)),
     id, title, originalTitle: title, duration,
     kind: origin.kind === "video" ? "video" : "audio",
     createdAt: sharedAt,
@@ -282,8 +322,9 @@ class ShareLookup {
 
   async target(kind: ShareKind, ownerId: string, id: string): Promise<LinkTarget | null> {
     if (kind === "item") {
+      // A received record stays a valid target; its slot closes together with the author's permission.
       const item = await this.origin(id);
-      return shareable(item, ownerId) ? item : null;
+      return item?.ownerId === ownerId ? item : null;
     }
     const key = JSON.stringify([ownerId, id]);
     let result = this.playlists.get(key);
@@ -387,21 +428,36 @@ class ShareLookup {
     const rows = await Promise.all(ids.map(id => this.origin(id)));
     const borrowed = rows.flatMap(item => item && item.ownerId === link.ownerId && !shareable(item, link.ownerId) ? [item.id] : []);
     const delegated = await this.delegatedPositions(link.ownerId, borrowed);
-    return rows.map((item, i) => item && shareable(item, link.ownerId)
-      ? { access: "direct", id: item.id, origin: item, sharedBy }
-      : delegated.get(ids[i]) ?? { access: "unavailable" });
+    return rows.map((item, i): Position => {
+      if (item && shareable(item, link.ownerId)) return { access: "direct", id: item.id, origin: item, sharedBy };
+      const slot = delegated.get(ids[i]) ?? { access: "unavailable" };
+      return item && "origin" in slot && overSharedSound(item) ? { ...slot, overlay: item } : slot;
+    });
+  }
+
+  /** Whether the author currently allows this owner to pass the received record on. */
+  async delegatedAccess(ownerId: string, itemId: string) {
+    return (await this.delegatedPositions(ownerId, [itemId])).get(itemId)?.access ?? "unavailable";
   }
 
   publishedCounts(link: ShareLink, eager = false): Promise<Counts> {
-    if (link.kind === "item") return Promise.resolve({
-      trackCount: 1, totalCount: 1, missingPermissionCount: 0, unavailableCount: 0,
-    });
+    if (link.kind === "item") return this.countPublishedItem(link);
     let count = this.counts.get(link.targetId);
     if (!count) {
       count = this.countPublishedPlaylist(link, eager);
       this.counts.set(link.targetId, count);
     }
     return count;
+  }
+
+  private async countPublishedItem(link: ShareLink): Promise<Counts> {
+    const access = shareable(await this.origin(link.targetId), link.ownerId) ? "direct"
+      : await this.delegatedAccess(link.ownerId, link.targetId);
+    const open = access === "direct" || access === "delegated";
+    return {
+      trackCount: Number(open), totalCount: 1,
+      missingPermissionCount: Number(access === "missingPermission"), unavailableCount: Number(access === "unavailable"),
+    };
   }
 
   private async countPublishedPlaylist(link: ShareLink, eager: boolean): Promise<Counts> {
@@ -444,23 +500,45 @@ export async function decorateSharedItems(
   const lookup = new ShareLookup(tx, library, "cached");
   await lookup.loadOrigins(tracks.map(track => track.originItemId));
   const byId = new Map(tracks.map(track => [track.recipientItemId, track]));
+  const clips = new Map<string, Prisma.ItemVisualGetPayload<{ select: typeof clipSelect }>>();
+  for (let offset = 0; offset < tracks.length; offset += queryBatchSize) {
+    for (const clip of await tx.itemVisual.findMany({
+      where: { itemId: { in: tracks.slice(offset, offset + queryBatchSize).map(track => track.recipientItemId) } },
+      select: clipSelect,
+    })) clips.set(clip.itemId, clip);
+  }
   return Promise.all(items.map(async item => {
     const track = byId.get(item.id);
     if (!track) return item;
     const received = await lookup.receivedOrigin(track);
     if (!received) return { ...item, shared: { sharedBy: track.sharedBy, available: false } };
-    const { origin, sharedBy } = received;
-    const sources = projectedSources(origin, { kind: "item", id: item.id });
+    const { origin, sharedBy, canListenInPlaylist } = received;
+    const ref = { kind: "item" as const, id: item.id };
+    // The viewer's own cover replaces the author's one for this viewer only.
+    const sources = projectedSources(origin, ref).map(source => item.coverUrl ? { ...source, thumbnail: item.coverUrl } : source);
     const preferred = origin.preferredSourceId ? sourceKey(origin.preferredSourceId) : undefined;
-    const audioQuality = item.audioQuality ?? itemAudioQuality(sources, preferred);
+    const clip = clips.get(item.id);
+    const sound = clip?.soundSourceId === null ? projectedSound(origin, ref) : undefined;
+    const allSources = [...item.sources, ...sources];
+    const audioQuality = sound ? itemAudioQuality(allSources, undefined, sound.id)
+      : item.audioQuality ?? itemAudioQuality(sources, preferred);
+    const bytes = canListenInPlaylist ? copyBytes(origin, ref, !!clip) : undefined;
+    // The revision always describes the viewer's own record, whoever made the shown clip:
+    // attaching and clearing compare it.
+    const { visual } = sound
+      ? visualFields({ ownerId: viewerId, visualRevision: item.visualRevision ?? 0, visual: clip }, `/api/items/${encodeURIComponent(item.id)}`, sound.id)
+      : !clip && !item.sources.length
+        ? visualFields(origin, mediaBase(ref), origin.visual && sources.length ? sources[0].id : undefined) : {};
+    const { clipWithoutSound, ...card } = item;
     return {
-      ...item, ...(audioQuality && { audioQuality }), ...(!item.sources.length && visualFields(origin,mediaBase({kind:"item",id:item.id}),
-        origin.visual && sources.length ? sources[0].id : undefined)),
+      ...card, ...(clipWithoutSound && !sound && { clipWithoutSound }), ...(audioQuality && { audioQuality }),
+      ...(visual && { visual: sound ? visual : { ...visual, shared: true as const } }),
       ...(!item.sources.length && {duration:origin.duration,kind:origin.kind === "video" ? "video" as const : "audio" as const}),
-      sources: [...item.sources, ...sources],
+      sources: allSources,
       preferredSourceId: item.preferredSourceId ??
         (item.sources.length === 0 ? sources.find(source => source.id === preferred)?.id : undefined),
-      shared: { sharedBy, available: true },
+      shared: { sharedBy, available: true,
+        ...(canListenInPlaylist && { reshare: true as const, ...(bytes !== undefined && { copyBytes: bytes }) }) },
     };
   }));
 }
@@ -500,6 +578,48 @@ export class ShareService {
     return proofs.filter(proof => proof !== null);
   }
 
+  /**
+   * Prepares the check of the author's live sound for the viewer's received records. Kaname answers
+   * before the transaction; the returned readers use links and files inside the caller's one.
+   * `sound` gives undefined for a record that was not received by a link.
+   */
+  async receivedSounds(viewerId: string, itemIds: string[]) {
+    const tracks = await this.db.sharedTrack.findMany({
+      where: { recipientId: viewerId, recipientItemId: { in: [...new Set(itemIds)] } }, select: { originOwnerId: true },
+    });
+    const proofs = await this.verifyAuthors(tracks.map(track => track.originOwnerId));
+    return (tx: Tx) => {
+      const lookup = new ShareLookup(tx, this.library, proofs);
+      const active = { revokedAt: null, OR: [{ expiresAt: null }, { expiresAt: { gt: lookup.now } }] };
+      /** Who relies on the owner's own copy: it keeps the record shareable without the author. */
+      const savedByOthers = (itemId: string) => tx.sharedTrack.count({
+        where: { originItemId: itemId, originOwnerId: viewerId, grants: { some: { link: active } } },
+      });
+      const isPublished = async (itemId: string) => {
+        for (const link of await tx.shareLink.findMany({ where: { ownerId: viewerId, ...active } }))
+          if (link.kind === "item" ? link.targetId === itemId : (await lookup.members(link))?.has(itemId)) return true;
+        return false;
+      };
+      const sound = async (itemId: string): Promise<ReceivedSound | undefined> => {
+        const track = await tx.sharedTrack.findFirst({
+          where: { recipientItemId: itemId, recipientId: viewerId }, include: includeGrants,
+        });
+        if (!track) return;
+        const received = await lookup.receivedOrigin(track);
+        if (!received) return { open: false, duration: null, kind: "audio" };
+        const { origin } = received;
+        const soundId = projectedSound(origin, { kind: "item", id: itemId })?.id;
+        const file = soundId ? soundFile(origin, soundId) : undefined;
+        const stored = file && await stat(storagePath(this.library.storageRoot, file.path)).catch(() => null);
+        return {
+          open: true, reshare: received.canListenInPlaylist, duration: origin.duration, kind: origin.kind,
+          ...(stored?.isFile() && BigInt(stored.size) === file!.bytes && { soundId }),
+        };
+      };
+      return { sound, savedByOthers, isPublished };
+    };
+  }
+
   async prefetchForViewer(viewerId: string, itemIds?: string[], fresh = false) {
     if (!kanameEnabled() || itemIds?.length === 0) return;
     const now = new Date(Date.now()).toISOString();
@@ -524,7 +644,7 @@ export class ShareService {
   private async managedProofs(ownerId: string, id?: string) {
     if (!kanameEnabled()) return [];
     const playlists = await this.db.shareLink.findMany({
-      where: { ownerId, id, kind: "playlist" }, distinct: ["targetId"],
+      where: { ownerId, id }, distinct: ["kind", "targetId"],
       select: { ownerId: true, kind: true, targetId: true },
     });
     return this.upstreamProofs(playlists, { publishedOnly: id === undefined });
@@ -570,6 +690,12 @@ export class ShareService {
       const expiry = parseExpiry(expiresAt, lookup.now);
       const target = await lookup.target(kind, ownerId, targetId);
       invariant(target, 404, "share_target_not_found", "Объект не найден");
+      if (kind === "item" && !shareable(await lookup.origin(targetId), ownerId)) {
+        const access = await lookup.delegatedAccess(ownerId, targetId);
+        invariant(access !== "unavailable", 409, "share_unavailable", "Доступ к оригиналу закрыт, поделиться записью нельзя");
+        invariant(access === "delegated", 403, "share_reshare_forbidden",
+          "Автор не разрешил делиться этой записью дальше. Попросите включить разрешение в настройках исходной ссылки");
+      }
       const link = await lookup.tx.shareLink.create({ data: {
         id: randomUUID(), ownerId, kind, targetId, title: target.title,
         token: randomBytes(32).toString("base64url"), expiresAt: expiry, allowReshare,
@@ -674,6 +800,7 @@ export class ShareService {
     const kind = link.kind as ShareKind;
     const ids = kind === "item" ? [link.targetId] : [...requireShared(await lookup.members(link))];
     const slots = await lookup.positions(link, ids, sharedBy);
+    if (kind === "item") requireShared("origin" in slots[0]);
     const sharedAt = link.createdAt.toISOString();
     const items: ItemDto[] = [];
     const positions = slots.map(slot => {
@@ -785,21 +912,21 @@ export class ShareService {
       where: { recipientItemId: id, recipientId: viewerId, item: { ownerId: viewerId } },
       include: includeGrants,
     }));
-    return requireShared(await lookup.receivedOrigin(track)).origin;
+    return requireShared(await lookup.receivedOrigin(track));
   }
 
-  private async mediaOrigin(lookup: ShareLookup, viewerId: string, ref: SharedMediaRef) {
+  private async mediaSlot(lookup: ShareLookup, viewerId: string, ref: SharedMediaRef): Promise<{ origin: Origin; overlay?: Origin }> {
     if (ref.kind === "item") return this.received(lookup, viewerId, ref.id);
     const { link, sharedBy } = ref.kind === "link" ? await this.byToken(lookup, ref.token)
       : requireShared(await lookup.valid((await this.saved(lookup, viewerId, ref.id)).link));
     requireShared(link.kind === "item" ? link.targetId === ref.itemId : (await lookup.members(link))?.has(ref.itemId));
     const [slot] = await lookup.positions(link, [ref.itemId], sharedBy);
-    return requireShared("origin" in slot && slot.origin);
+    return requireShared("origin" in slot && slot);
   }
 
   async file(viewerId: string, ref: SharedMediaRef, key: string) {
     return this.withViewer(viewerId, async lookup => {
-      const origin = await this.mediaOrigin(lookup, viewerId, ref);
+      const { origin } = await this.mediaSlot(lookup, viewerId, ref);
       requireShared(!origin.visual);
       const source = ownedSources(origin).find(row =>
         row.provider === "local" && row.status !== "unavailable" && sourceKey(row.id) === key);
@@ -808,33 +935,44 @@ export class ShareService {
     }, await this.authorizeMedia(viewerId, ref));
   }
 
-  async role(viewerId: string, ref: SharedMediaRef, revision: number, role: "sound" | "visual") {
+  async role(viewerId: string, ref: SharedMediaRef, revision: number, role: "sound" | "visual" | "clip") {
     return this.withViewer(viewerId, async lookup => {
-      const origin = await this.mediaOrigin(lookup,viewerId,ref);
+      const { origin, overlay } = await this.mediaSlot(lookup,viewerId,ref);
+      // The curator's clip has an address of its own: revisions of two owners may coincide.
+      if (role === "clip") {
+        const { ownerId, id } = requireShared(overlay);
+        return roleFile(lookup.tx,ownerId,id,revision,"visual");
+      }
+      requireShared(role === "sound" || !overlay);
       return roleFile(lookup.tx,origin.ownerId,origin.id,revision,role);
     }, await this.authorizeMedia(viewerId,ref));
   }
 
   async artworkOrigin(viewerId: string, ref: SharedMediaRef) {
     return this.withViewer(viewerId, async lookup => {
-      const origin = await this.mediaOrigin(lookup, viewerId, ref);
+      const { origin } = await this.mediaSlot(lookup, viewerId, ref);
       return { ownerId: origin.ownerId, itemId: origin.id };
     }, await this.authorizeMedia(viewerId, ref));
   }
 
   async copySource(viewerId: string, itemId: string, tx?: Tx, proof?: AuthorProof | null): Promise<CopySource> {
     const select = async (lookup: ShareLookup): Promise<CopySource> => {
-      const item = await this.received(lookup, viewerId, itemId);
+      const { origin: item, canListenInPlaylist } = await this.received(lookup, viewerId, itemId);
+      invariant(canListenInPlaylist, 403, "share_copy_forbidden",
+        "Автор разрешил только слушать эту запись. Для копии нужно разрешение делиться дальше в настройках исходной ссылки");
+      const ownClip = await lookup.tx.itemVisual.count({ where: { itemId } });
       if (item.visual) {
-        const track = requireShared(await lookup.tx.visualTrack.findFirst({where:{id:item.visual.visualTrack.id,ownerId:item.ownerId}}));
+        const { signature, duration } = item.visual.visualTrack;
         const sound = await roleFile(lookup.tx,item.ownerId,item.id,item.visualRevision,"sound");
-        const visual = await roleFile(lookup.tx,item.ownerId,item.id,item.visualRevision,"visual");
-        return {provider:"local",sourceId:item.visual.soundSourceId,path:sound.file.path,composition:{
-          sound,visual, signature:track.signature,duration:track.duration,revision:item.visualRevision,
+        return {provider:"local",sourceId:requireShared(item.visual.soundSourceId),path:sound.file.path,composition:{
+          sound, revision:item.visualRevision, ...(!ownClip && { picture: { signature, duration,
+            visual: await roleFile(lookup.tx,item.ownerId,item.id,item.visualRevision,"visual") } }),
         }};
       }
       const sources = ownedSources(item).filter(source => source.status !== "unavailable");
-      sources.sort((a, b) => Number(b.id === item.preferredSourceId) - Number(a.id === item.preferredSourceId));
+      const underClip = ownClip ? projectedSound(item, { kind: "item", id: itemId })?.id : undefined;
+      const rank = (source: OriginSource) => underClip ? Number(sourceKey(source.id) === underClip) : Number(source.id === item.preferredSourceId);
+      sources.sort((a, b) => rank(b) - rank(a));
       for (const source of sources) {
         if (source.provider === "local" && source.file && !source.file.path.startsWith("missing/"))
           return { provider: "local", path: source.file.path, sourceId: source.id };

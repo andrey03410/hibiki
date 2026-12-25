@@ -8,6 +8,7 @@ import {
 } from "./upload-policy";
 import { checkVisualTarget, existingVisualUpload, visualGrant, type VisualUpload } from "./visual-upload";
 import { clearVisual } from "./visuals";
+import { checkCoverTarget, clearCover, COVER_UPLOAD_BYTES, type CoverTarget } from "./covers";
 import { randomBytes } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -205,6 +206,7 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
         parity: { rule: "Всё, что владелец делает на сайте, доступно через MCP, кроме перечисленных исключений.", exceptions: parityExceptions() },
         usage: "agent_usage показывает журнал своих вызовов по дням: число, ошибки, время и размер пакетов.",
         externalUses: "Другие сервисы экосистемы (например, Douga) используют записи по ссылке, без копий. media_get и media_list view=full показывают externalUses (проекты: сервис, название, ссылка, draft/published), у источника — externalUse, если сервис использует именно этот файл; external_uses_list отдаёт то же по списку записей. Удаление записей и файлов, смена основного источника, назначение и снятие видеоряда сначала отвечают ошибкой external_use со списком error.details.items. Покажите список владельцу (опубликованные первыми) и повторите вызов с acknowledgeExternalUse: true только после его решения; один флаг подтверждает весь пакет. Подтверждённое действие выполняется, даже если в сервисе пропадёт звук. При замене прежний файл, который использует сервис, остаётся в карточке дополнительным источником.",
+        covers: "coverUrl записи или плейлиста — своя обложка; без него показывается картинка из файла, YouTube или записей плейлиста. Сменить — cover_upload_begin, вернуть исходную — cover_clear.",
         visuals: "media_get возвращает visualRevision (для исходной записи 0). media_set_visual готовит видеопоток своего источника в задании job_get, media_visual_upload_begin принимает отдельный файл без новой карточки. Передайте expectedRevision. Статус загрузки — job_get, снятие — media_clear_visual.",
         quality:
           "Источник с локальным файлом содержит quality: container, bitrate (kb/s), audio {codec, format, class, name, label, profile, bitrate, sampleRate, bitDepth (только без потерь), channels} и video {codec, profile, width, height, fps, bitrate}. Подготовленная копия описывает оригинал в quality.origin. audioQuality записи — качество звука, который играет по умолчанию (для копии — оригинала). class: hires (без потерь, >16 бит или >48 кГц), lossless, lossy. media_list: audioQuality=[\"lossy\"|\"flac\"|\"hires.flac\", …] объединяет значения через «или»; sort=quality-desc/quality-asc (без потерь выше, с потерями по битрейту, записи без анализа в конце). Анализ уже загруженных файлов выполняется фоном.",
@@ -218,7 +220,7 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
         portability:
           "library_export_estimate → library_export (light/full/share) → job_get → downloadUrl; library_import_begin (PUT с Content-Range) или library_import_local → job_get preview → library_import_apply",
         sharing:
-          "share_create, share_list, share_set_expiry, share_set_reshare, share_revoke. Владелец исходной ссылки может разрешить слушать запись в чужих плейлистах. В share_open порядок задаёт positions, закрытое место обозначено null. Отдельное сохранение через share_save и копирование через share_copy требуют прямого доступа.",
+          "share_create, share_list, share_set_expiry, share_set_reshare, share_revoke. Полученная запись играет с диска автора и не занимает квоту, свой клип прикрепляется к ней без копии. Владелец исходной ссылки может разрешить делиться записью дальше и копировать её (shared.reshare). В share_open порядок задаёт positions, закрытое место обозначено null. Отдельное сохранение через share_save и копирование через share_copy требуют прямого доступа.",
         constraints: {
           platform: "desktop",
           maxUploadBytes: MAX_MEDIA_UPLOAD_BYTES,
@@ -421,7 +423,7 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
     soundSourceId: id.optional(),
     videoStreamIndex: z.number().int().nonnegative().optional(),
   };
-  tool("media_set_visual", "Взять только видеопоток своего источника и привязать его к звуку выбранной песни. items (до 1000) назначает видеоряд нескольким песням одним пакетным заданием." + EXTERNAL_USE_HINT,
+  tool("media_set_visual", "Взять только видеопоток своего источника и привязать его к звуку выбранной песни. У записи, полученной по ссылке, звук остаётся у автора и не копируется; клип автора заменяется только у вас. items (до 1000) назначает видеоряд нескольким песням одним пакетным заданием." + EXTERNAL_USE_HINT,
     {
       ...visualMutation, itemId: id.optional(), expectedRevision: z.number().int().nonnegative().optional(), acknowledgeExternalUse: ack,
       soundSourceId: id.optional(), videoStreamIndex: z.number().int().nonnegative().optional(), visualSourceId: id.optional(),
@@ -444,9 +446,9 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
       const job = await s.jobs.createVisualSource(ownerId, itemId, { ...rest, visualSourceId, expectedRevision, acknowledgeExternalUse });
       return { ...job, jobId: job.id };
     });
-  tool("media_clear_visual", "Снять назначенный видеоряд песни и вернуть исходное отображение." + EXTERNAL_USE_HINT,
+  tool("media_clear_visual", "Снять назначенный видеоряд песни и вернуть исходное отображение, у полученной записи — версию автора." + EXTERNAL_USE_HINT,
     { ...visualMutation, acknowledgeExternalUse: ack }, ({ itemId, ...input }) => clearVisual(s.db, s.storageRoot, ownerId, itemId, input));
-  tool("media_visual_upload_begin", "Загрузить один клип по ссылке и связать его с песней. Отправьте multipart-поле file и проверьте job_get." + EXTERNAL_USE_HINT,
+  tool("media_visual_upload_begin", "Загрузить один клип по ссылке и связать его с песней, в том числе полученной по ссылке: копия её звука не нужна. Отправьте multipart-поле file и проверьте job_get." + EXTERNAL_USE_HINT,
     { ...visualInputs, acknowledgeExternalUse: ack }, async (input) => {
       const grant = visualGrant(ownerId, input.itemId, input);
       const job = await existingVisualUpload(s.db, ownerId, grant);
@@ -455,6 +457,27 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
       await guardExternalUse(s.db, ownerId, { itemIds: [input.itemId] }, input.acknowledgeExternalUse);
       return beginUpload(false, grant);
     });
+  const coverTarget = {
+    itemIds: z.array(id).max(MAX_BATCH_ITEMS).default([]),
+    playlistIds: z.array(id).max(MAX_BATCH_ITEMS).default([]),
+  };
+  tool("cover_upload_begin", "Поменять обложку записей и плейлистов. covers — по элементу на картинку: одна картинка может быть общей для нескольких записей (альбом) и плейлистов. Отправьте JPEG, PNG или WebP до 10 МБ multipart-полем file на uploadUrl, обложка применяется сразу, ответ POST — итог. У записи по ссылке обложка меняется только у вас.",
+    { covers: z.array(z.strictObject(coverTarget)).min(1).max(MAX_BATCH_ITEMS) }, async ({ covers }: { covers: CoverTarget[] }) => {
+      for (const target of covers) await checkCoverTarget(s.db, ownerId, target);
+      sweepGrants();
+      invariant(s.uploadGrants.size + covers.length <= MAX_PENDING_UPLOADS, 429, "upload_limit", "Слишком много ожидающих загрузок");
+      const expires = Date.now() + 15 * 60000;
+      return {
+        method: "POST", field: "file", maxBytes: COVER_UPLOAD_BYTES, expiresAt: new Date(expires).toISOString(),
+        uploads: covers.map(cover => {
+          const key = randomBytes(32).toString("base64url");
+          s.uploadGrants.set(key, { ownerId, expires, archive: false, cover });
+          return { ...cover, uploadUrl: `${process.env.PUBLIC_URL ?? "http://localhost:8790"}/api/uploads/${key}` };
+        }),
+      };
+    });
+  tool("cover_clear", "Убрать свою обложку записей и плейлистов и вернуть исходную: из файла, YouTube или, у плейлиста, из его записей",
+    coverTarget, (target: CoverTarget) => clearCover(s.db, ownerId, target));
   tool(
     "media_upload_begin",
     "Одноразовые multipart-ссылки загрузки аудио/видео. Без files — одна ссылка на новую запись. С files (до 1000) — по ссылке на каждый файл; files[].itemId добавляет файл источником существующей записи (замена на FLAC без временной карточки), makePreferred делает его основным, retirePrevious удаляет прежние локальные файлы записи. Итог — media_upload_status с тем же operationId.",
@@ -547,13 +570,13 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
   );
   tool(
     "media_delete_sources",
-    "Удалить локальные файлы-источники своих записей, сохраняя записи, теги, плейлисты, историю и ссылки. Например, прежний MP3 после загрузки FLAC. Все пары выполняются вместе или ни одна. Нельзя удалить последний доступный источник, оригинал подготовленной копии и звук видеоряда; ссылки YouTube не удаляются. Если удаляется основной источник, основным становится лучший оставшийся. Файл уходит с диска и из квоты, когда на него больше ничто не ссылается; отмены нет." + EXTERNAL_USE_HINT,
+    "Удалить локальные файлы-источники своих записей, сохраняя записи, теги, плейлисты, историю и ссылки. Например, прежний MP3 после загрузки FLAC. Все пары выполняются вместе или ни одна. Нельзя удалить последний доступный источник, оригинал подготовленной копии и звук видеоряда; ссылки YouTube не удаляются. Исключение — локальная копия записи, полученной по ссылке: пока открыт звук автора (shared.available), копия удаляется, даже если она последний свой источник, а свой клип остаётся и переходит на звук автора (sharedSound в ответе). Если удаляется основной источник, основным становится лучший оставшийся. Файл уходит с диска и из квоты, когда на него больше ничто не ссылается; отмены нет." + EXTERNAL_USE_HINT,
     {
       sources: z.array(z.object({ itemId: id, sourceId: id })).min(1).max(MAX_SOURCE_DELETIONS),
       confirm: z.literal(true).describe("Подтверждение безвозвратного удаления файлов"),
       acknowledgeExternalUse: ack,
     },
-    (args) => deleteSources(s.db, s.storageRoot, ownerId, args.sources, { acknowledgeExternalUse: args.acknowledgeExternalUse }),
+    (args) => deleteSources(s.db, s.storageRoot, ownerId, args.sources, { acknowledgeExternalUse: args.acknowledgeExternalUse, sharing: s.sharing }),
   );
   tool(
     "tags_list",
@@ -707,7 +730,7 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
       return { ok: true };
     },
   );
-  tool("share_create", "Создать ссылку на свою запись или живой плейлист", {
+  tool("share_create", "Создать ссылку на запись или живой плейлист. Полученной записью (в том числе со своим клипом) можно поделиться, если у неё shared.reshare", {
     kind: z.enum(["item", "playlist"]), targetId: id, expiresAt: expiry.optional(), allowReshare: z.boolean().optional(),
   }, args => s.sharing.create(ownerId, args.kind, args.targetId, args.expiresAt, args.allowReshare));
   tool("share_list", "Показать выданные мной ссылки и их статусы", {},
@@ -715,7 +738,7 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
   tool("share_set_expiry", "Задать срок действующей ссылки или сделать её бессрочной", {
     id, expiresAt: expiry,
   }, args => s.sharing.setExpiry(ownerId, args.id, args.expiresAt));
-  tool("share_set_reshare", "Разрешить или запретить слушать записи этой ссылки в плейлистах других пользователей", {
+  tool("share_set_reshare", "Разрешить или запретить получателям делиться записями этой ссылки дальше и создавать их локальные копии", {
     id, allowReshare: z.boolean(),
   }, args => s.sharing.updateLink(ownerId, args.id, { allowReshare: args.allowReshare }));
   tool("share_revoke", "Досрочно закрыть свою ссылку", { id }, async args => {
@@ -727,7 +750,7 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
   tool("share_save", "Сохранить запись или плейлист по ссылке. itemId выбирает отдельный трек плейлиста", {
     url: shareUrl, itemId: id.optional(),
   }, args => s.sharing.save(ownerId, tokenFromShareUrl(args.url), args.itemId));
-  tool("share_copy", "По просьбе пользователя создать локальную копию общей записи. Возвращает задание", {
+  tool("share_copy", "Только по явной просьбе пользователя: создать локальную копию общей записи. Она занимает место в квоте (примерно shared.copyBytes) и требует разрешения автора (shared.reshare). Для своего клипа копия не нужна. Возвращает задание", {
     itemId: id, mode: z.enum(["audio", "video"]).optional(),
   }, args => s.jobs.create(ownerId, "shared-copy", args));
   tool(

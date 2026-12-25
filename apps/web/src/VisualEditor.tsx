@@ -32,9 +32,13 @@ export function VisualEditor({ item, reload }: { item: ItemDto; reload: () => Pr
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
-  const soundFiles = current.sources.filter(s => !s.shared && s.provider === "local" && s.status !== "unavailable" &&
+  const localSounds = current.sources.filter(s => s.provider === "local" && s.status !== "unavailable" &&
     (s.hasAudio ?? s.mime?.startsWith("audio/")));
-  const assignedSound = soundFiles.find(s => s.id === (current.visual?.soundSourceId ?? current.preferredSourceId)) ?? soundFiles[0];
+  const ownSounds = localSounds.filter(s => !s.shared);
+  const chosenSound = localSounds.find(s => s.id === (current.visual?.soundSourceId ?? current.preferredSourceId));
+  const assignedSound = chosenSound ?? ownSounds[0] ?? localSounds[0];
+  // The author's sound of a received record is offered only when it is the one in use.
+  const soundFiles = localSounds.filter(s => !s.shared || s.id === assignedSound?.id);
   const donorSources = donorVideoFiles(donor?.sources ?? []);
   const donorSource = donorSources.find(source => source.id === visualSourceId) ?? donorSources[0];
   const streams = mode === "library" && donorSource?.videoStreams?.length ? donorSource.videoStreams : reportedStreams;
@@ -94,7 +98,7 @@ export function VisualEditor({ item, reload }: { item: ItemDto; reload: () => Pr
     setError("");
     setNotice("");
     const expectedRevision = current.visualRevision ?? current.visual?.revision ?? 0;
-    const soundSourceId = soundId || assignedSound?.id;
+    const soundSourceId = soundId || (assignedSound?.shared && !ownSounds.length ? undefined : assignedSound?.id);
     const known = itemExternalUses(current);
     const ack = (acknowledged: boolean) => acknowledged ? { acknowledgeExternalUse: true } : {};
     try {
@@ -134,11 +138,11 @@ export function VisualEditor({ item, reload }: { item: ItemDto; reload: () => Pr
     {guard.dialog}
     <h3 id={heading}>Видеоряд</h3>
     <p className="small">Звук · {assignedSound ? sourceName(assignedSound, soundFiles.indexOf(assignedSound)) : "Нужен свой файл со звуком"}</p>
-    <p className="small">Видеоряд · {current.visual ? `Клип · ${formatDuration(current.visual.duration)}` : current.kind === "video" ? "Исходное видео" : "Обложка записи"}</p>
-    {!editing && (soundFiles.length > 0 || current.visual) && <div className="source-replacement-actions">
+    <p className="small">Видеоряд · {current.visual ? `${current.visual.shared ? "Клип автора" : "Клип"} · ${formatDuration(current.visual.duration)}` : current.clipWithoutSound ? "Ваш клип скрыт, пока закрыт звук автора" : current.kind === "video" ? "Исходное видео" : "Обложка записи"}</p>
+    {!editing && (soundFiles.length > 0 || current.visual || current.clipWithoutSound) && <div className="source-replacement-actions">
       <button type="button" className="button subtle" disabled={locked || !soundFiles.length} onClick={() => { setEditing(true); setNotice(""); setReportedStreams([]); setStreamIndex(""); }}>
         {current.visual ? "Заменить клип" : "Добавить клип"}</button>
-      {current.visual && <button type="button" className="button subtle" disabled={locked} onClick={() => void save(true)}>Вернуть оригинал</button>}
+      {(current.clipWithoutSound || (current.visual && !current.visual.shared)) && <button type="button" className="button subtle" disabled={locked} onClick={() => void save(true)}>Вернуть оригинал</button>}
     </div>}
     {editing && <fieldset className="visual-editor-fields" disabled={locked}><legend>Прикрепить видеоряд</legend>
       {soundFiles.length > 1 && <label>Источник звука<select value={soundId || assignedSound?.id} onChange={e => setSoundId(e.target.value)}>

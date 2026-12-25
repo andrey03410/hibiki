@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { execFile } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { JobDto, ShareLinkDto } from "@hibiki/contracts";
+import { promisify } from "node:util";
+import ffmpeg from "ffmpeg-static";
+import type { ItemDto, JobDto, ShareLinkDto } from "@hibiki/contracts";
 import { createApp } from "./app";
 import { testContext, wav } from "./test-utils";
 
@@ -66,6 +69,9 @@ describe("sharing through MCP and the copy worker", () => {
     expect(saved.error).toBe(false);
     expect(await context.db.mediaFile.count({ where: { ownerId: context.otherUserId } })).toBe(0);
 
+    expect(await call(viewer, "share_copy", { itemId: saved.data.id })).toMatchObject({ error: true, data: { error: { code: "share_copy_forbidden" } } });
+    await call(author, "share_set_reshare", { id: link.id, allowReshare: true });
+    expect((await call<ItemDto>(viewer, "media_get", { itemId: saved.data.id })).data.shared).toMatchObject({ reshare: true, copyBytes: wav().length });
     const copy = await call<JobDto>(viewer, "share_copy", { itemId: saved.data.id });
     expect(copy.error).toBe(false);
     expect(copy.data.kind).toBe("shared-copy");
@@ -113,7 +119,7 @@ describe("sharing through MCP and the copy worker", () => {
     const { item } = await context.library.importLocal(context.userId, path);
     const author = await connect(context.userId);
     const viewer = await connect(context.otherUserId);
-    const { data: link } = await call<ShareLinkDto>(author, "share_create", { kind: "item", targetId: item.id });
+    const { data: link } = await call<ShareLinkDto>(author, "share_create", { kind: "item", targetId: item.id, allowReshare: true });
     const { data: saved } = await call<{ id: string }>(viewer, "share_save", { url: link.url });
     const { data: copy } = await call<JobDto>(viewer, "share_copy", { itemId: saved.id });
     await call(author, "share_revoke", { id: link.id });
@@ -127,7 +133,7 @@ describe("sharing through MCP and the copy worker", () => {
     await writeFile(path, wav());
     const [author, viewer] = await Promise.all([connect(context.userId), connect(context.otherUserId)]);
     const { item } = await context.library.importLocal(context.userId, path);
-    const { data: link } = await call<ShareLinkDto>(author, "share_create", { kind: "item", targetId: item.id });
+    const { data: link } = await call<ShareLinkDto>(author, "share_create", { kind: "item", targetId: item.id, allowReshare: true });
     const { data: saved } = await call<{ id: string }>(viewer, "share_save", { url: link.url });
     const cookie = await app.auth.createSession(context.otherUserId);
     for (let index = 0; index < 2; index++) {
@@ -137,5 +143,57 @@ describe("sharing through MCP and the copy worker", () => {
       expect(await app.jobs.get(context.otherUserId, res.json().id)).toMatchObject({ state: "done", result: { reused: index > 0 } });
     }
     expect(await context.db.mediaFile.count({ where: { ownerId: context.otherUserId } })).toBe(1);
+  });
+
+  it("moves a playlist of copied sounds under own clips back to the author's files in one agent call", async () => {
+    const [author, viewer, friend] = await Promise.all([connect(context.userId), connect(context.otherUserId),
+      context.db.user.create({ data: { id: "friend", login: "friend", passwordHash: "test" } }).then(() => connect("friend"))]);
+    const originals: ItemDto[] = [];
+    for (let index = 0; index < 3; index++) {
+      const path = join(context.root, `song-${index}.wav`);
+      await writeFile(path, wav(index + 1));
+      originals.push((await context.library.importLocal(context.userId, path)).item);
+    }
+    const items = (ids: string[]) => ({ version: 1 as const, sort: "source" as const, rule: { type: "items" as const, ids }, manualOrder: ids });
+    const shared = await context.library.savePlaylist(context.userId, { title: "Shared", definition: items(originals.map(row => row.id)) });
+    const { data: grant } = await call<ShareLinkDto>(author, "share_create", { kind: "playlist", targetId: shared.id, allowReshare: true });
+    const ids: string[] = [];
+    for (const original of originals) ids.push((await call<{ id: string }>(viewer, "share_save", { url: grant.url, itemId: original.id })).data.id);
+    const clip = join(context.root, "clip.mp4");
+    await promisify(execFile)(String(ffmpeg), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=64x64:r=25:d=1", "-pix_fmt", "yuv420p", clip]);
+    const donor = (await context.library.importLocal(context.otherUserId, clip)).item;
+    const sources: Array<{ itemId: string; sourceId: string }> = [];
+    for (const itemId of ids) {
+      await call(viewer, "share_copy", { itemId });
+      await app.jobs.runOnce();
+      const own = (await call<ItemDto>(viewer, "media_get", { itemId })).data.sources.find(source => !source.shared)!;
+      sources.push({ itemId, sourceId: own.id });
+      await call(viewer, "media_set_visual", { itemId, visualSourceId: donor.sources[0].id, expectedRevision: 0 });
+      await app.jobs.runOnce();
+    }
+    const mine = await context.library.savePlaylist(context.otherUserId, { title: "Openings", definition: items(ids) });
+    const { data: link } = await call<ShareLinkDto>(viewer, "share_create", { kind: "playlist", targetId: mine.id });
+    const total = [1, 2, 3].reduce((sum, seconds) => sum + wav(seconds).length, 0);
+
+    const removed = await call(viewer, "media_delete_sources", { sources, confirm: true });
+    expect(removed).toMatchObject({ error: false, data: { deleted: 3, freedBytes: total, removedFiles: 3,
+      items: ids.map(itemId => ({ itemId, preferredSourceId: null, sharedSound: true })) } });
+    expect(await context.db.mediaFile.count({ where: { ownerId: context.otherUserId, kind: "audio" } })).toBe(0);
+    const cookies = async (id: string) => ({ hibiki_session: await app.auth.createSession(id) });
+    const [viewerCookies, friendCookies] = [await cookies(context.otherUserId), await cookies("friend")];
+    const opened = (await call<{ positions: string[]; items: ItemDto[] }>(friend, "share_open", { url: link.url })).data;
+    expect(opened.positions).toEqual(ids);
+    for (const [index, itemId] of ids.entries()) {
+      const { data: card } = await call<ItemDto>(viewer, "media_get", { itemId });
+      expect(card).toMatchObject({ duration: index + 1, shared: { available: true }, visual: { revision: 2 } });
+      for (const [entry, session] of [[card, viewerCookies], [opened.items[index], friendCookies]] as const) {
+        const sound = entry.sources.find(source => source.id === entry.visual!.soundSourceId)!;
+        expect((await app.inject({ url: sound.streamUrl!, cookies: session })).rawPayload).toEqual(wav(index + 1));
+        const picture = await app.inject({ url: entry.visual!.streamUrl, cookies: session, headers: { range: "bytes=0-99" } });
+        expect(picture.statusCode).toBe(206);
+      }
+      // Deleting the same source again finds nothing and changes nothing.
+      expect((await call(viewer, "media_delete_sources", { sources: [sources[index]], confirm: true })).error).toBe(true);
+    }
   });
 });

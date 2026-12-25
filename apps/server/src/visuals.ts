@@ -26,6 +26,7 @@ import {
 import { discardReservation, lockStorage, recoverWriters } from "./storage-writer";
 import { retireUnusedFiles } from "./file-retirement";
 import { externallyUsedTrack, guardExternalUse, tracksFreedBy } from "./external-uses";
+import type { ReceivedSound, ShareService } from "./sharing";
 
 type Tx = Prisma.TransactionClient;
 type Input = { expectedRevision: number; operationId?: string; acknowledgeExternalUse?: boolean };
@@ -36,6 +37,8 @@ type SetInput = Input & {
   soundSourceId?: string;
 };
 type Hooks = {
+  /** Lets a received record without own sound keep its clip over the author's file. */
+  sharing?: Pick<ShareService, "receivedSounds">;
   signal?: AbortSignal;
   validateAccess?: (tx: Tx) => Promise<void>;
   onPublished?: (tx: Tx, result: Result) => Promise<void>;
@@ -97,9 +100,33 @@ export async function cleanupPreviousVisual(tx: Tx, ownerId: string, old: ItemVi
   if (track) await tx.visualTrack.delete({ where: { id: track.id } });
   await retireUnusedFiles(tx, ownerId, [track?.fileId, old.soundFileId]);
 }
+/**
+ * A clip over the author's sound continues over the owner's own file once there is one.
+ * Without `always` only the record's main source counts, an extra file changes nothing.
+ * A new main source that cannot carry the clip is refused: the clip would keep playing the author's sound.
+ */
+export async function bindOwnSound(tx: Tx, ownerId: string, itemId: string, sourceId: string, always = true) {
+  const visual = await tx.itemVisual.findFirst({
+    where: { itemId, soundSourceId: null, item: { ownerId } }, select: { item: { select: { preferredSourceId: true } } },
+  });
+  if (!visual) return;
+  const main = visual.item.preferredSourceId;
+  if (!always && main && main !== sourceId) return;
+  const source = await tx.source.findFirst({
+    where: { id: sourceId, itemId, ownerId, provider: "local", status: "available",
+      file: { ownerId, hasAudio: { not: false }, OR: [{ kind: "audio" }, { audioViewBytes: { not: null } }] } },
+    select: { id: true },
+  });
+  invariant(source || main !== sourceId, 409, "visual_attached",
+    "Клип записи не ляжет на звук этого источника. Для снятия клипа и замены укажите clearVisualRevision с текущей ревизией.");
+  if (!source) return;
+  await tx.itemVisual.update({ where: { itemId }, data: { soundSourceId: source.id } });
+  await tx.item.update({ where: { id: itemId }, data: { visualRevision: { increment: 1 } } });
+}
 export async function detachForReplacement(tx: Tx, ownerId: string, itemId: string, revision?: number) {
   const old = await tx.itemVisual.findUnique({ where: { itemId } });
-  if (!old && revision === undefined) return;
+  // A clip over the author's sound does not depend on own sources: bindOwnSound moves it instead.
+  if (revision === undefined && (!old || old.soundSourceId === null)) return;
   invariant(
     revision !== undefined,
     409,
@@ -140,7 +167,8 @@ export async function clearVisual(db: Db, _root: string, ownerId: string, itemId
   return result;
 }
 
-async function soundSource(tx: Tx, ownerId: string, itemId: string, soundId?: string) {
+/** An own file, or `file: null` for the live sound of a received record. */
+async function soundSource(tx: Tx, ownerId: string, itemId: string, soundId?: string, receivedSound?: (itemId: string) => Promise<ReceivedSound | undefined>) {
   const item = await tx.item.findFirst({ where: { id: itemId, ownerId }, select: { preferredSourceId: true } });
   invariant(item, 404, "item_not_found", "Запись не найдена");
   const sources = await tx.source.findMany({
@@ -158,6 +186,13 @@ async function soundSource(tx: Tx, ownerId: string, itemId: string, soundId?: st
     ? candidates.find((s) => s.id === soundId)
     : (candidates.find((s) => s.id === item.preferredSourceId) ??
       (candidates.length === 1 ? candidates[0] : undefined));
+  if (!sound?.file && receivedSound && (soundId || !candidates.length)) {
+    const received = await receivedSound(itemId);
+    if (received?.soundId && (!soundId || soundId === received.soundId)) return { id: received.soundId, file: null };
+    if (received && !soundId) throw new HttpError(409, "visual_sound_required", received.open
+      ? "У автора нет подходящего звука: нужен аудиофайл или MP4 со звуковой дорожкой"
+      : "Доступ к общему звуку закрыт. Попросите автора открыть ссылку или добавьте собственный файл");
+  }
   invariant(
     sound?.file,
     409,
@@ -297,7 +332,8 @@ export async function setVisual(
     return saved;
   });
   if (replay) return replay;
-  const sound = await soundSource(db, ownerId, itemId, input.soundSourceId);
+  const received = await hooks.sharing?.receivedSounds(ownerId, [itemId]);
+  const sound = await db.$transaction(tx => soundSource(tx, ownerId, itemId, input.soundSourceId, received?.(tx).sound));
   const donor = input.visualSourceId
     ? await ownedDonor(db, ownerId, input.visualSourceId)
     : await db.mediaFile.findFirst({ where: { ownerId, hash: hash!, NOT: { path: { startsWith: "missing/" } } } });
@@ -399,15 +435,15 @@ export async function setVisual(
       }
       video = await stage(path);
     }
-    const soundPath = storagePath(root, sound.file.path);
-    const stat = await lstat(soundPath).catch(() => null);
+    const soundPath = sound.file && storagePath(root, sound.file.path);
+    const stat = soundPath && await lstat(soundPath).catch(() => null);
     invariant(
-      stat?.isFile() && BigInt(stat.size) === sound.file.bytes,
+      !sound.file || (stat && stat.isFile() && BigInt(stat.size) === sound.file.bytes),
       409,
       "visual_sound_missing",
       "Звуковой файл недоступен",
     );
-    if (sound.file.kind !== "audio" && !sound.file.audioViewBytes) {
+    if (sound.file && soundPath && sound.file.kind !== "audio" && !sound.file.audioViewBytes) {
       const media = await inspectFile(soundPath, { signal });
       invariant(media.audioStream, 409, "visual_sound_missing", "Нет звуковой дорожки");
       const extensions: Record<string, string> = {
@@ -435,6 +471,8 @@ export async function setVisual(
       audio = await stage(path);
     }
     access = await ownerAccess(db, ownerId);
+    // The author may have closed the link while the clip was prepared.
+    const receivedNow = sound.file ? undefined : await hooks.sharing?.receivedSounds(ownerId, [itemId]);
     if (heavy) requireHeavy(access);
     signal?.throwIfAborted();
     const { signature, duration } = visual ?? known!.visualTrack;
@@ -448,9 +486,9 @@ export async function setVisual(
           await hooks.onPublished?.(tx, replay);
           return replay;
         }
-        const currentSound = await soundSource(tx, ownerId, itemId, input.soundSourceId);
+        const currentSound = await soundSource(tx, ownerId, itemId, input.soundSourceId, receivedNow?.(tx).sound);
         invariant(
-          currentSound.id === sound.id && currentSound.file.id === sound.file.id,
+          currentSound.id === sound.id && currentSound.file?.id === sound.file?.id,
           409,
           "visual_sound_changed",
           "Звуковой источник изменился",
@@ -488,7 +526,7 @@ export async function setVisual(
         });
         const soundFileId = audio ? (await publishFile(tx, root, ownerId, audio)).id : null;
         const old = await tx.itemVisual.findUnique({ where: { itemId } });
-        const pair = { soundSourceId: sound.id, visualTrackId: track.id, soundFileId };
+        const pair = { soundSourceId: sound.file && sound.id, visualTrackId: track.id, soundFileId };
         await tx.itemVisual.upsert({ where: { itemId }, create: { itemId, ...pair }, update: pair });
         const revision = input.expectedRevision + 1;
         const updated = await tx.item.update({ where: { id: itemId }, data: { visualRevision: revision }, select: {title:true} });
@@ -538,10 +576,13 @@ export async function roleFile(
   invariant(
     assignment &&
       assignment.visualTrack.ownerId === ownerId &&
-      assignment.soundSource.ownerId === ownerId &&
-      assignment.soundSource.itemId === itemId &&
-      assignment.soundSource.status === "available" &&
-      assignment.soundSource.file?.ownerId === ownerId,
+      // A clip over a received sound has only its own picture here.
+      (assignment.soundSource
+        ? assignment.soundSource.ownerId === ownerId &&
+          assignment.soundSource.itemId === itemId &&
+          assignment.soundSource.status === "available" &&
+          assignment.soundSource.file?.ownerId === ownerId
+        : role === "visual"),
     404,
     "visual_unavailable",
     "Дорожка недоступна",
@@ -553,9 +594,9 @@ export async function roleFile(
     "Видеоряд ожидает файла",
   );
   const file =
-    role === "visual" ? assignment.visualTrack.file : (assignment.soundFile ?? assignment.soundSource.file);
+    role === "visual" ? assignment.visualTrack.file : (assignment.soundFile ?? assignment.soundSource?.file);
   invariant(
-    file.ownerId === ownerId && !file.path.startsWith("missing/"),
+    file?.ownerId === ownerId && !file.path.startsWith("missing/"),
     404,
     "visual_unavailable",
     "Дорожка недоступна",
@@ -566,13 +607,12 @@ export async function roleFile(
 
 export interface SharedComposition {
   sound: Awaited<ReturnType<typeof roleFile>>;
-  visual: Awaited<ReturnType<typeof roleFile>>;
-  signature: string;
-  duration: number;
+  /** Absent when the recipient keeps an own clip and copies only the sound. */
+  picture?: { visual: Awaited<ReturnType<typeof roleFile>>; signature: string; duration: number };
   revision: number;
 }
 
-// Copy exactly the two authorized roles. Both files, the recipient's local sound
+// Copy exactly the authorized roles. Both files, the recipient's local sound
 // source and the assignment become visible together after the final access check.
 export async function copyComposition(
   db: Db,
@@ -594,10 +634,9 @@ export async function copyComposition(
   const op = operation(itemId, { expectedRevision: 0, operationId }, [
     "copy",
     composition.revision,
-    composition.signature,
+    composition.picture?.signature ?? null,
   ]);
-  async function stage(role: "sound" | "visual") {
-    const { file, view } = composition[role];
+  async function stage(role: "sound" | "visual", { file, view }: SharedComposition["sound"]) {
     const handle = await open(storagePath(root, file.path), readOnlyMediaFlags).catch(() => {
       throw new HttpError(404, "shared_file_unreadable", "Исходная дорожка недоступна");
     });
@@ -639,8 +678,9 @@ export async function copyComposition(
     }
   }
   try {
-    const audio = await stage("sound"),
-      video = await stage("visual");
+    const { picture } = composition;
+    const audio = await stage("sound", composition.sound),
+      video = picture && await stage("visual", picture.visual);
     const validate = await prepareValidateAccess();
     const currentAccess = await ownerAccess(db, ownerId);
     return await db.$transaction(
@@ -665,22 +705,26 @@ export async function copyComposition(
               status: "available",
             },
           }));
-        const where = { ownerId_signature: { ownerId, signature: composition.signature } };
-        let track = await tx.visualTrack.findUnique({ where });
-        if (!track) {
-          const picture = await publishFile(tx, root, ownerId, video);
-          track = await tx.visualTrack.create({
-            data: {
-              id: randomUUID(),
-              ownerId,
-              signature: composition.signature,
-              fileId: picture.id,
-              streamIndex: null,
-              duration: composition.duration,
-            },
-          });
-        }
         const old = await tx.itemVisual.findUnique({ where: { itemId } });
+        let track: { id: string } | null;
+        if (picture && video) {
+          const where = { ownerId_signature: { ownerId, signature: picture.signature } };
+          track = await tx.visualTrack.findUnique({ where });
+          if (!track) {
+            const file = await publishFile(tx, root, ownerId, video);
+            track = await tx.visualTrack.create({
+              data: {
+                id: randomUUID(),
+                ownerId,
+                signature: picture.signature,
+                fileId: file.id,
+                streamIndex: null,
+                duration: picture.duration,
+              },
+            });
+          }
+        } else track = old && { id: old.visualTrackId };
+        invariant(track, 409, "visual_source_changed", "Видеоряд изменился. Запустите копирование снова");
         const pair = { soundSourceId: source.id, soundFileId: null, visualTrackId: track.id };
         await tx.itemVisual.upsert({ where: { itemId }, create: { itemId, ...pair }, update: pair });
         const revision = target.visualRevision + 1;
