@@ -2,11 +2,11 @@
 id: 41
 title: Снежный дизайн и темы оформления
 track: product
-stage: review
+stage: merged
 branch: codex/41-snow-design
 pr: https://github.com/andrey03410/hibiki/pull/64
 started: 2026-12-25
-merged:
+merged: 2026-12-25
 ---
 
 # 41. Снежный дизайн и темы оформления
@@ -26,8 +26,9 @@ merged:
 - [x] План — [plan.md](plan.md)
 - [x] Реализация и QG — [verify.md](verify.md)
 - [x] Проверка владельцем — прототип принят, реализация в автономном режиме
-- [ ] Влито
+- [x] Влито и выложено — [PR №64](https://github.com/andrey03410/hibiki/pull/64)
 
 ## Хвосты
 
-- нет
+- посмотреть плавность и нагрев на ПК с 4K 240 Гц
+- сохранённый чужой плейлист в боковой панели не отмечается как играющий
