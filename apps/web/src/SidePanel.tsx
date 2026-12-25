@@ -40,18 +40,26 @@ export function useSideRail() {
 
 type Launch = (target: PlaylistTarget, shuffled?: boolean) => void;
 
-const SidePlaylist = memo(function SidePlaylist({ playlist, launch, menu }: {
-  playlist: PlaylistSummaryDto; launch: Launch; menu: (playlist: PlaylistSummaryDto, anchor: HTMLButtonElement) => void;
+const SidePlaylist = memo(function SidePlaylist({ playlist, launch, menu, menuOpen, rail }: {
+  playlist: PlaylistSummaryDto; launch: Launch; menuOpen: boolean; rail: boolean; menu: (playlist: PlaylistSummaryDto, anchor: HTMLButtonElement) => void;
 }) {
   const state = usePlaylistPlayback(playlist.id);
   const player = usePlayerCommands();
   const count = playlist.trackCount;
+  const cover = <ArtworkImage urls={playlist.coverUrls ?? []} fallback={<GenerativeCover seed={playlist.title} />} />;
+  const bars = state && <span className={`equalizer ${state === "paused" ? "paused" : ""}`}><i /><i /><i /></span>;
+  // The rail has room for one action: the cover opens the playlist.
+  if (rail) return <div className={`side-playlist ${state ? "now" : ""}`}>
+    <NavLink className="side-cover" to={`/playlists/${playlist.id}`} title={playlist.title} aria-label={playlist.title}>
+      {cover}{state && <span className="side-over" aria-hidden="true">{bars}</span>}
+    </NavLink>
+  </div>;
   return <div className={`side-playlist ${state ? "now" : ""}`} title={playlist.title}>
     <button type="button" className="side-cover" aria-label={`${state === "playing" ? "Приостановить" : "Играть"} плейлист «${playlist.title}»`}
       onClick={() => state ? player.toggle() : launch({ kind: "own", id: playlist.id, title: playlist.title })}>
-      <ArtworkImage urls={playlist.coverUrls ?? []} fallback={<GenerativeCover seed={playlist.title} />} />
+      {cover}
       <span className="side-over" aria-hidden="true">
-        {state && <span className={`equalizer ${state === "paused" ? "paused" : ""}`}><i /><i /><i /></span>}
+        {bars}
         {state === "playing" ? <Pause size={17} fill="currentColor" /> : <Play size={17} fill="currentColor" />}
       </span>
     </button>
@@ -59,23 +67,35 @@ const SidePlaylist = memo(function SidePlaylist({ playlist, launch, menu }: {
       <b className="truncate">{playlist.title}</b>
       <small>{!playlist.manual && <Sparkles size={13} aria-label="Умный плейлист" />}{count === null ? "Состав уточняется" : `${count.toLocaleString("ru")} ${mediaWord(count)}`}</small>
     </NavLink>
-    <button type="button" className="icon-button side-more" aria-label={`Действия с плейлистом «${playlist.title}»`}
+    <button type="button" className="icon-button side-more" aria-label={`Действия с плейлистом «${playlist.title}»`} aria-haspopup="dialog" aria-expanded={menuOpen}
       onClick={event => menu(playlist, event.currentTarget)}><MoreHorizontal size={17} /></button>
   </div>;
 });
 
 /** Desktop navigation: sections, every playlist with search and the account. The phone has tabs instead. */
-export function SidePanel({ user, activeJobs, refresh, logout, createPlaylist, playlistLibrary, side }: {
+export function SidePanel(props: {
   user: UserDto; activeJobs: number; refresh: () => Promise<void>; logout: () => void; createPlaylist: () => void;
   playlistLibrary: ReturnType<typeof usePlaylistLibrary>; side: ReturnType<typeof useSideRail>;
 }) {
   const mobile = useMobileLayout();
-  return mobile ? null : <Panel {...{ user, activeJobs, refresh, logout, createPlaylist, playlistLibrary, side }} />;
+  const player = usePlayerCommands();
+  // The shell renders on every playback position; the panel only when something in it changes.
+  const latest = useRef({ ...props, player });
+  latest.current = { ...props, player };
+  const [actions] = useState(() => ({
+    refresh: () => latest.current.refresh(), logout: () => latest.current.logout(), createPlaylist: () => latest.current.createPlaylist(),
+    launch: ((target, shuffled) => void latest.current.playlistLibrary.launch(target, latest.current.player, { stay: true, shuffled })) as Launch,
+  }));
+  const { rail, fixed, toggle } = props.side;
+  return mobile ? null : <Panel user={props.user} activeJobs={props.activeJobs} error={props.playlistLibrary.error} rail={rail} fixed={fixed} toggle={toggle} actions={actions} />;
 }
 
-function Panel({ user, activeJobs, refresh, logout, createPlaylist, playlistLibrary, side }: Parameters<typeof SidePanel>[0]) {
+const Panel = memo(function Panel({ user, activeJobs, error, rail, fixed, toggle, actions }: {
+  user: UserDto; activeJobs: number; error: string; rail: boolean; fixed: boolean; toggle: () => void;
+  actions: { refresh: () => Promise<void>; logout: () => void; createPlaylist: () => void; launch: Launch };
+}) {
+  const { refresh, logout, createPlaylist, launch } = actions;
   const { overview, notify } = useData();
-  const player = usePlayerCommands();
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const { playlists: saved } = useSavedSharedPlaylists();
@@ -86,13 +106,7 @@ function Panel({ user, activeJobs, refresh, logout, createPlaylist, playlistLibr
   const menu = usePopover();
   const [menuFor, setMenuFor] = useState<PlaylistSummaryDto>();
   const [share, setShare] = useState<{ id: string; issued: Promise<ShareLinkDto> }>();
-  const { rail } = side;
 
-  const latest = useRef({ playlistLibrary, player });
-  latest.current = { playlistLibrary, player };
-  const launch = useCallback<Launch>((target, shuffled) => {
-    void latest.current.playlistLibrary.launch(target, latest.current.player, { stay: true, shuffled });
-  }, []);
   const openMenu = useRef(menu);
   openMenu.current = menu;
   const showMenu = useCallback((playlist: PlaylistSummaryDto, anchor: HTMLButtonElement) => {
@@ -103,11 +117,13 @@ function Panel({ user, activeJobs, refresh, logout, createPlaylist, playlistLibr
     setMenuFor(playlist);
     requestAnimationFrame(() => openMenu.current.show());
   }, []);
+  // The menu lives at the end of the panel: without this Tab would walk the whole list to reach it.
+  useEffect(() => { if (menu.open) menu.popRef.current?.querySelector("button")?.focus(); }, [menu.open, menuFor]);
   // The list scrolls: keep the open playlist in view.
   useEffect(() => {
     list.current?.querySelector<HTMLElement>("a.active")?.closest(".side-playlist")?.scrollIntoView({ block: "nearest" });
   }, [pathname, overview.playlists.length]);
-  useEffect(() => { if (playlistLibrary.error && !["/", "/playlists"].includes(pathname)) notify(playlistLibrary.error, true); }, [playlistLibrary.error]);
+  useEffect(() => { if (error && pathname !== "/playlists") notify(error, true); }, [error]);
 
   const own = useMemo(() => overview.playlists.filter(playlist => matchesSearch(query, playlist.title)), [overview.playlists, query]);
   const shared = saved.filter(playlist => matchesSearch(query, playlist.title, playlist.sharedBy));
@@ -116,8 +132,8 @@ function Panel({ user, activeJobs, refresh, logout, createPlaylist, playlistLibr
     <Frost />
     <div className="side-head">
       <Link className="brand" to="/" aria-label="hibiki, медиатека" title="Медиатека"><Logo /><span className="side-wide">hibiki</span></Link>
-      {!side.fixed && <button type="button" className="icon-button" aria-label={rail ? "Развернуть панель" : "Свернуть панель"} title={rail ? "Развернуть панель" : "Свернуть панель"}
-        aria-pressed={rail} onClick={side.toggle}>{rail ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}</button>}
+      {!fixed && <button type="button" className="icon-button" aria-label={rail ? "Развернуть панель" : "Свернуть панель"} title={rail ? "Развернуть панель" : "Свернуть панель"}
+        aria-pressed={rail} onClick={toggle}>{rail ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}</button>}
     </div>
     <nav ref={nav} className="side-nav" aria-label="Разделы">
       <span className="ds-glide" aria-hidden="true" />
@@ -139,8 +155,9 @@ function Panel({ user, activeJobs, refresh, logout, createPlaylist, playlistLibr
       <button type="button" className="icon-button" aria-label="Закрыть поиск" onClick={closeSearch}><X size={15} /></button>
     </label>}
     <nav ref={list} className="side-list" aria-label="Список плейлистов">
-      {own.map(playlist => <SidePlaylist key={playlist.id} playlist={playlist} launch={launch} menu={showMenu} />)}
+      {own.map(playlist => <SidePlaylist key={playlist.id} playlist={playlist} launch={launch} menu={showMenu} menuOpen={menu.open && menuFor?.id === playlist.id} rail={rail} />)}
       {shared.map(playlist => <div key={playlist.id} className="side-playlist" title={playlist.title}>
+        {rail ? <NavLink className="side-cover" to={`/shared-playlists/${encodeURIComponent(playlist.id)}`} title={playlist.title} aria-label={playlist.title}><GenerativeCover seed={playlist.title} /></NavLink> : <>
         <button type="button" className="side-cover" aria-label={`Играть плейлист «${playlist.title}»`} disabled={playlist.status !== "active"}
           onClick={() => launch({ kind: "saved", id: playlist.id, title: playlist.title })}>
           <GenerativeCover seed={playlist.title} /><span className="side-over" aria-hidden="true"><Play size={17} fill="currentColor" /></span>
@@ -148,7 +165,7 @@ function Panel({ user, activeJobs, refresh, logout, createPlaylist, playlistLibr
         <NavLink className="side-name" to={`/shared-playlists/${encodeURIComponent(playlist.id)}`}>
           <b className="truncate">{playlist.title}</b>
           <small className="truncate">{playlist.status === "active" ? <Users size={13} aria-hidden="true" /> : <CircleAlert size={13} aria-hidden="true" />}{playlist.status === "active" ? `От ${playlist.sharedBy}` : "Доступ закрыт"}</small>
-        </NavLink>
+        </NavLink></>}
       </div>)}
       {!own.length && !shared.length && <p className="side-hint side-wide">{query ? "Такого плейлиста нет." : "Здесь будут подборки, собранные вами."}</p>}
     </nav>
@@ -170,4 +187,4 @@ function Panel({ user, activeJobs, refresh, logout, createPlaylist, playlistLibr
     </Popover>
     {share && <Suspense fallback={null}><IssueShare key={share.id} kind="playlist" targetId={share.id} issued={share.issued} close={() => setShare(undefined)} /></Suspense>}
   </aside>;
-}
+});

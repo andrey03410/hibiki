@@ -302,9 +302,9 @@ progress::-webkit-progress-bar { background: none; } progress::-webkit-progress-
 .ds-ring > .num { font: 700 11px var(--font); color: var(--text-2); letter-spacing: -.02em; }
 
 /* ---------- calm: the same picture without endless movement ---------- */
-.calm :is(.snow, .gas > b::before, .gas > b::after, .jets i::before, .jets i::after, .stage-ring) { animation-play-state: paused; }
-.calm .snow, .calm .gas > b::before, .calm .gas > b::after { animation: none; }
+.calm .snow, .calm .gas > b::before, .calm .gas > b::after, .calm .stage-ring, .calm .equalizer > i, .calm .boot > .logo { animation: none !important; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; }
   .snow, .gas > b::before, .gas > b::after, .stage-ring { animation: none !important; }
 }
+input[type="file"]::file-selector-button { height: 30px; margin-right: 12px; padding: 0 12px; border: 0; border-radius: 10px; background: var(--solid); color: var(--text); box-shadow: var(--edge); font: 560 14px var(--font); cursor: pointer; }

@@ -22,7 +22,7 @@ import {
   Repeat,
   Repeat1,
   ListMusic,
-  Headphones,
+  Headphones, Keyboard,
   Video,
   Minimize2,
   X,
@@ -40,7 +40,7 @@ import { api, formatDuration, mediaWord } from "./api.ts";
 import { ItemArtwork, artworkUrl } from "./ItemArtwork.tsx";
 import { sessionMetadata, sessionPosition } from "./media-session.ts";
 import { morph } from "./design/morph";
-import { TagChip } from "./design/primitives";
+import { Popover, TagChip, usePopover } from "./design/primitives";
 import { fetchItems } from "./library-pages";
 import { completeLibraryOrder, LibraryQueueLoad, QueueCatalog, QueueIntents } from "./queue-catalog";
 import { CompactPlaybackQueue, QueueRows, playbackBuffer, PlaybackSeekBar, PlaybackVolume, type BufferedRanges } from "./PlaybackControls";
@@ -190,6 +190,17 @@ function loadYoutube() {
 }
 function youtubeVideoId(source: SourceDto) {
   return source.externalId || (source.url && (new URL(source.url).searchParams.get("v") || source.url.split("/").pop()));
+}
+const playerKeys = [["K", "пауза"], ["← →", "5 секунд"], ["J L", "10 секунд"], ["0–9", "позиция"], ["↑ ↓", "громкость"], ["F", "полный экран"]];
+function PlayerKeys() {
+  const keys = usePopover("end");
+  return <>
+    <button ref={element => { keys.anchorRef.current = element; }} type="button" className="icon-button" aria-label="Клавиши плеера" title="Клавиши плеера"
+      aria-haspopup="dialog" aria-expanded={keys.open} onClick={keys.toggle}><Keyboard size={19} /></button>
+    <Popover control={keys} className="watch-keys" label="Клавиши плеера">
+      {playerKeys.map(([key, action]) => <p key={key}><span>{action}</span><kbd className="ds-kbd">{key}</kbd></p>)}
+    </Popover>
+  </>;
 }
 function applyYoutubeVolume(player: any, volume: number) {
   player.setVolume(volume * 100);
@@ -2139,10 +2150,10 @@ export function PlayerProvider({
                         onClick={() => patch({ repeat: settings.repeat === "off" ? "all" : settings.repeat === "all" ? "one" : "off" })}
                       >{settings.repeat === "one" ? <Repeat1 size={18} /> : <Repeat size={18} />}</button>
                     </div>
-                    <p className="watch-shortcuts" aria-label="Клавиши"><span><kbd>K</kbd> пауза</span><span><kbd>← →</kbd> 5 с</span><span><kbd>J L</kbd> 10 с</span><span><kbd>↑ ↓</kbd> громкость</span><span><kbd>F</kbd> полный экран</span></p>
                     <div className="watch-tools">
                       <PlaybackVolume volume={settings.volume} onMute={toggleMute} onVolume={setVolume} />
                       <span className="watch-control-divider" />
+                      <PlayerKeys />
                       <button className="icon-button fullscreen-button" aria-label={fullscreen ? "Выйти из полноэкранного режима" : "Полный экран"} title="Полный экран (F)" onClick={() => void toggleFullscreen()}>{fullscreen ? <Minimize2 size={19} /> : <Maximize2 size={19} />}</button>
                     </div>
                   </div>

@@ -13,11 +13,15 @@ export const DEFAULT_THEME: ThemeId = "yuki";
 const themeKey = "hibiki:theme", motionKey = "hibiki:living-background";
 const listeners = new Set<() => void>();
 
+// Storage only remembers the choice: blocked or full, it must not undo it in this tab.
+const chosen = new Map<string, string>();
 function read(key: string) {
+  if (chosen.has(key)) return chosen.get(key)!;
   try { return localStorage.getItem(key); } catch { return null; }
 }
 function write(key: string, value: string) {
-  try { localStorage.setItem(key, value); } catch { /* The choice still works in this tab. */ }
+  chosen.set(key, value);
+  try { localStorage.setItem(key, value); } catch { /* See above. */ }
   applyTheme();
   listeners.forEach(listener => listener());
 }

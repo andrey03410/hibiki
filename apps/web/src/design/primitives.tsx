@@ -62,24 +62,35 @@ export function GasMix({ parts, className = "" }: { parts: { share: number; colo
  */
 export function useGlide<T extends HTMLElement>(selector: string) {
   const ref = useRef<T>(null);
+  const watch = useRef<{ observer?: ResizeObserver; seen: WeakSet<Element>; placed: string; place: () => void }>(undefined);
+  // Every render may move the selection; an unchanged place writes nothing.
   useLayoutEffect(() => {
     const host = ref.current;
     if (!host) return;
     const place = () => {
       const target = host.querySelector<HTMLElement>(selector);
-      if (!target) { delete host.dataset.glide; return; }
-      const set = (name: string, value: number) => host.style.setProperty(name, `${value}px`);
-      set("--gx", target.offsetLeft); set("--gy", target.offsetTop); set("--gw", target.offsetWidth); set("--gh", target.offsetHeight);
+      const box = target && [target.offsetLeft, target.offsetTop, target.offsetWidth, target.offsetHeight];
+      const placed = box ? box.join() : "";
+      if (watch.current!.placed === placed) return;
+      watch.current!.placed = placed;
+      if (!box) { delete host.dataset.glide; return; }
+      ["--gx", "--gy", "--gw", "--gh"].forEach((name, index) => host.style.setProperty(name, `${box[index]}px`));
       host.dataset.glide = "on";
     };
+    if (!watch.current) {
+      watch.current = { seen: new WeakSet(), placed: "", place };
+      watch.current.observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => watch.current?.place());
+    }
+    const { observer, seen } = watch.current;
+    watch.current.place = place;
+    for (const element of [host, ...host.children]) if (!seen.has(element) && !element.classList.contains("ds-glide")) { seen.add(element); observer?.observe(element); }
     place();
-    // The first placement must not slide in from the corner.
-    const frame = requestAnimationFrame(() => { host.dataset.glideReady = ""; });
-    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(place);
-    observer?.observe(host);
-    for (const child of host.children) if (!child.classList.contains("ds-glide")) observer?.observe(child);
-    return () => { cancelAnimationFrame(frame); observer?.disconnect(); };
   });
+  useLayoutEffect(() => {
+    // The first placement must not slide in from the corner.
+    const frame = requestAnimationFrame(() => { if (ref.current) ref.current.dataset.glideReady = ""; });
+    return () => { cancelAnimationFrame(frame); watch.current?.observer?.disconnect(); watch.current = undefined; };
+  }, []);
   return ref;
 }
 
@@ -160,7 +171,7 @@ export function usePopover(placement: "start" | "end" = "start") {
       setOpen(event.newState === "open");
     },
   };
-  return { anchorRef, popoverProps, open, show, hide, toggle, place };
+  return { anchorRef, popRef, popoverProps, open, show, hide, toggle, place };
 }
 
 export function Popover({ control, className = "", children, label }: {

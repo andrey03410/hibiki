@@ -91,14 +91,14 @@
   .toast-stack { inset: auto 10px calc(var(--m-bottom) + 16px) 10px; max-width: none; align-items: stretch; }
   .app-shell:has(.mini-player-body) ~ .toast-stack, .toast-stack:is(body:has(.mini-player-body) *) { bottom: calc(var(--m-bottom) + var(--dock-h-m) + 22px); }
   .toast { width: 100%; }
-  .library-section .selection-toolbar,
-  .app-shell:has(.mini-player-body) .library-section .selection-toolbar {
+  .selection-toolbar,
+  .app-shell:has(.mini-player-body) .selection-toolbar {
     left: 8px; right: 8px; bottom: calc(var(--m-bottom) + 8px); max-width: none; translate: none; z-index: 38;
     flex-wrap: wrap; justify-content: flex-start; white-space: normal; gap: 6px; padding: 10px; border-radius: 18px;
     animation: m-rise var(--t-slow) var(--ease-out);
   }
-  .library-section .selection-toolbar > strong { flex: 1 0 100%; margin: 2px 4px 4px; }
-  .library-section:has(.selection-toolbar) { padding-bottom: 110px; }
+  .selection-toolbar > strong { flex: 1 0 100%; margin: 2px 4px 4px; }
+  .library-section.selecting { padding-bottom: 110px; }
   @keyframes m-rise { from { opacity: 0; transform: translateY(14px); } }
 
   /* ---------- sheets: popovers, menus, dialogs ---------- */
@@ -241,7 +241,7 @@
   .lib-trail > * { flex: none; }
   .lib-results { flex-wrap: wrap; gap: 4px 10px; margin-top: 0; }
   .lib-results .collection-select-all { display: none; }
-  .library-section:has(.selection-toolbar) .lib-results .collection-select-all { display: inline-flex; margin-left: 0; min-height: var(--touch); }
+  .library-section.selecting .lib-results .collection-select-all { display: inline-flex; margin-left: 0; min-height: var(--touch); }
 
   /* rows: cover · title and artists · duration · menu */
   .item-collection .collection-results > .collection-entry,
@@ -252,12 +252,13 @@
   }
   .item-collection .collection-results > .collection-entry:has(.reason-details) { height: auto; min-height: 66px; grid-template-rows: minmax(66px, auto); }
   .item-collection .entry-select { display: none; }
-  .library-section:has(.selection-toolbar) .item-collection .collection-results > .collection-entry {
+  .library-section.selecting .item-collection .collection-results > .collection-entry {
     grid-template: "sel cover main dur" 66px / 32px 48px minmax(0, 1fr) auto;
   }
-  .library-section:has(.selection-toolbar) .item-collection .entry-select { display: grid; place-items: center; }
-  .library-section:has(.selection-toolbar) .item-collection .entry-select input { opacity: 1; width: 22px; height: 22px; min-width: 22px; }
-  .library-section:has(.selection-toolbar) .item-collection .entry-tools { display: none; }
+  .library-section.selecting .item-collection .entry-select { display: grid; place-items: center; }
+  .library-section.selecting .item-collection .entry-select input { opacity: 1; width: 22px; height: 22px; min-width: 22px; }
+  .library-section.selecting .item-collection .entry-tools, .library-section.selecting .lib-results > .button { display: none; }
+  .library-section.selecting .entry-duration { padding-right: 10px; }
   .item-collection .collection-results > .collection-entry:has(.entry-select input:checked) { background: var(--tint); }
   .item-collection .item-art { width: 50px; height: 50px; min-width: 50px; border-radius: 12px; }
   .item-collection .entry-cover-control { opacity: 0; }
@@ -401,7 +402,7 @@
   .watch-transport .main-play { width: min(62px, 17vw); height: min(62px, 17vw); margin: 0; order: 2; } .watch-transport > [aria-label="Перемешать"] { order: 0; } .watch-transport > [aria-label="Предыдущая запись"] { order: 1; } .watch-transport > [aria-label="Следующая запись"] { order: 3; } .watch-transport > [aria-label^="Повтор"] { order: 4; }
   .watch-transport > .watch-control-divider, .watch-tools > :not(.fullscreen-button) { display: none; }
   .watch-queue { max-height: none; margin-top: 14px; border-radius: 24px; } .watch-queue-list { overflow: visible; } .queue-past > summary { min-height: var(--touch); display: flex; align-items: center; gap: 6px; }
-  .queue-drag { display: none !important; } .queue-entry-actions { display: flex; } .queue-entry-actions .icon-button { width: 40px; height: var(--touch); } .queue-entry-actions .icon-button:not(:last-child) { width: 34px; } .watch-queue-footer .button { height: var(--touch); }
+  .queue-drag { display: none !important; } .queue-entry-actions { position: static; opacity: 1; pointer-events: auto; } .queue-entry-actions .icon-button { width: 40px; height: var(--touch); } .queue-entry-actions .icon-button:not(:last-child) { width: 34px; } .watch-queue-footer .button { height: var(--touch); }
   .watch-stage.is-viewport-fullscreen { margin: 0; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); height: 100dvh; }
   .watch-stage:is(:fullscreen, .is-viewport-fullscreen) .watch-show { padding-top: 0; }
   .app-shell:has(.watch-stage.is-viewport-fullscreen) .mini-player { display: none; }

@@ -7,13 +7,13 @@
 
 ## Задачи
 
-- [ ] **1. Тема и картинки.** `themes/yuki.css`, `design/theme.ts`, `public/themes/yuki/`. Готово, когда тест не находит числовых цветов вне темы.
-- [ ] **2. Примитивы.** `design.css`, `primitives.tsx`: шкалы, кнопки, чипы, шторки, диалоги. Шторка закрывается повторным нажатием любой длительности.
-- [ ] **3. Оболочка и плеер.** `main.tsx`, `design-shell.css`, `player.tsx`, `PlaybackControls.tsx`.
-- [ ] **4. Медиатека и поиск.** `LibraryFilters.tsx`, `design-library.css`; тест подсветки найденных букв.
-- [ ] **5. Плейлисты, теги, задания, настройки, ссылки, вход.**
-- [ ] **6. Телефон.** `design-mobile.css`, листы.
-- [ ] **7. Знания.** `.ai/design/README.md`, `.ai/map/web.md`, `CLAUDE.md`.
+- [x] **1. Тема и картинки.** `themes/yuki.css`, `design/theme.ts`, `themes/yuki/`. Готово, когда тест не находит числовых цветов вне темы.
+- [x] **2. Примитивы.** `design.css`, `primitives.tsx`: шкалы, кнопки, чипы, шторки, диалоги. Шторка закрывается повторным нажатием любой длительности.
+- [x] **3. Оболочка и плеер.** `main.tsx`, `design-shell.css`, `player.tsx`, `PlaybackControls.tsx`.
+- [x] **4. Медиатека и поиск.** `LibraryFilters.tsx`, `design-library.css`; тест подсветки найденных букв.
+- [x] **5. Плейлисты, теги, задания, настройки, ссылки, вход.**
+- [x] **6. Телефон.** `design-mobile.css`, листы.
+- [x] **7. Знания.** `.ai/design/README.md`, `.ai/map/web.md`, `CLAUDE.md`.
 
 ## Живые проверки
 

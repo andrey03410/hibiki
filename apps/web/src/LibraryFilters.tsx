@@ -95,8 +95,9 @@ export function LibrarySearchBox({ search, onChange, catalog, counts }: SearchPr
             onClick={() => onChange(current => ({ ...current, query: "" }))}><X size={15} /></button>
         : <span className="ds-kbd" aria-hidden>{mac ? "⌘ K" : "Ctrl K"}</span>}
     </label>
-    <div className="lib-suggest" id={listId} role="listbox" aria-label="Теги" hidden={!open}>
-      <div className="ds-section-title">Теги, нажмите, чтобы отобрать записи</div>
+    <div className="lib-suggest" hidden={!open}>
+      <div className="ds-section-title" aria-hidden="true">Теги, нажмите, чтобы отобрать записи</div>
+      <div id={listId} role="listbox" aria-label="Теги">
       {suggestions.map((suggestion, index) => {
         const group = groupOf(suggestion.tag);
         const parts = suggestion.path.split(" › ");
@@ -114,6 +115,7 @@ export function LibrarySearchBox({ search, onChange, catalog, counts }: SearchPr
           <span className="ds-kbd" aria-hidden style={index === Math.max(0, active) ? undefined : { visibility: "hidden" }}>{active >= 0 ? "Enter" : "Tab"}</span>
         </div>;
       })}
+      </div>
       <button type="button" tabIndex={-1} className="ds-option lib-suggest-foot" onMouseDown={event => event.preventDefault()}
         onClick={() => input.current?.blur()}><Search size={16} /><span>Показать всё, где есть «{search.query.trim()}»</span></button>
     </div>

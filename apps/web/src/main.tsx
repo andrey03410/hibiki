@@ -9,6 +9,7 @@ import React, {
   type ReactNode,
 } from "react";
 import { createRoot } from "react-dom/client";
+import { createPortal } from "react-dom";
 import {
   BrowserRouter,
   NavLink,
@@ -722,14 +723,14 @@ const LibraryPage = React.memo(function LibraryPage({ userId, search }: { userId
       <SourceTrail {...searchProps} />
       <FacetBar {...searchProps} />
       <ActiveFilters search={filters} onChange={setFilters} catalog={catalog} archivedTagNames={overview.archivedTagNames} />
-      <section className="library-section" aria-label="Записи">
+      <section className={`library-section ${selected.length ? "selecting" : ""}`} aria-label="Записи">
         <NotesLoadError />
         {view === "browse" ? (
           <BrowseGrid {...searchProps} onShowList={() => changeView("list")} />
         ) : <>
         <ResultsBar search={filters} onChange={setFilters} total={total} loading={loading}
           selectAll={total > 0 ? selectAll : undefined} onPlay={() => void play()} />
-        {selected.length > 0 && (
+        {selected.length > 0 && createPortal(
           <div className="selection-toolbar">
             <strong>Выбрано: {selected.length}</strong>
             <BulkTagger ids={selected} catalog={catalog} onDone={() => {}} />
@@ -740,8 +741,7 @@ const LibraryPage = React.memo(function LibraryPage({ userId, search }: { userId
             <button className="text-button" onClick={() => setSelected([])}>
               Снять выбор
             </button>
-          </div>
-        )}
+          </div>, document.querySelector(".app-shell") ?? document.body)}
         <FavoriteChangeContext.Provider value={(id, value) => pages.favoriteChanged(id, value, filters.favoriteOnly)}>
         <ItemTable
           items={items}

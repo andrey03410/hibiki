@@ -2,7 +2,7 @@
 id: 41
 title: Снежный дизайн и темы оформления
 track: product
-stage: build
+stage: review
 branch: codex/41-snow-design
 pr:
 started: 2026-12-25
@@ -24,7 +24,7 @@ merged:
 - [x] Продукт — [product.md](product.md)
 - [x] Техника — [tech.md](tech.md)
 - [x] План — [plan.md](plan.md)
-- [ ] Реализация и QG — [verify.md](verify.md)
+- [x] Реализация и QG — [verify.md](verify.md)
 - [x] Проверка владельцем — прототип принят, реализация в автономном режиме
 - [ ] Влито
 

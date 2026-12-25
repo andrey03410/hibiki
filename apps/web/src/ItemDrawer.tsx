@@ -6,7 +6,7 @@ import {
 import type { ItemDto, TagDto } from "@hibiki/contracts";
 import { api, formatDuration } from "./api";
 import { ItemArtwork } from "./ItemArtwork";
-import { Drawer, GroupIcon, ProgressRing, QualityBadge, Segmented, TagChip } from "./design/primitives";
+import { Drawer, GroupIcon, ProgressRing, QualityBadge, Segmented, TagChip, useGlide } from "./design/primitives";
 import { qualityTitle } from "./quality";
 import { useData } from "./WorkspaceUi";
 import { groupOf, groups, missingLabels, normalize, type TagCatalog, type TagGroup } from "./taxonomy";
@@ -51,6 +51,7 @@ export function ItemDrawer({ item, catalog, open, onClose, onPrev, onNext, onPla
 
 function DrawerBody({ item, catalog, onClose, onPrev, onNext, onPlay, initialTab, panels }: Omit<React.ComponentProps<typeof ItemDrawer>, "open">) {
   const { refresh, notify } = useData();
+  const tabStrip = useGlide<HTMLDivElement>('[aria-selected="true"]');
   const [tab, setTab] = useState<DrawerTab>(initialTab ?? "tags");
   const initial = useMemo(() => startDraft(item, savedDrafts.get(item.id)), [item.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const [draft, setDraft] = useState<Draft>(initial);
@@ -125,7 +126,8 @@ function DrawerBody({ item, catalog, onClose, onPrev, onNext, onPlay, initialTab
     </header>
     {panels.shared}
     {panels.external}
-    <div className="ds-tabs" role="tablist">
+    <div ref={tabStrip} className="ds-tabs" role="tablist">
+      <span className="ds-glide" aria-hidden="true" />
       {([["tags", <><Tags size={14} />Разметка</>], ["about", "Название и заметка"], ["sources", `Источники${sourceCount ? " · " + sourceCount : ""}`],
         ["visual", "Видеоряд"], ["history", "История"]] as const).map(([id, label]) =>
         <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)}>{label}</button>)}
