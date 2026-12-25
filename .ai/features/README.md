@@ -22,6 +22,7 @@
 | [23. Редизайн интерфейса «Тихий звук»](23-interface-redesign/README.md) | `merged` | [PR №36](https://github.com/andrey03410/hibiki/pull/36), автономно, [плавность, замеры сервера и ревью](23-interface-redesign/verify.md) |
 | [29. Мобильная версия сайта](29-mobile-adaptation/README.md) | `product` | Аудит телефона, продуктовые и технические решения на подтверждении |
 | [30. Паритет агента и пакетный MCP](30-agent-parity/README.md) | `merged` | [PR №48](https://github.com/andrey03410/hibiki/pull/48), автономно, 751 тест, живой MCP и ревью, [проверка](30-agent-parity/verify.md) |
+| [37. Быстрый старт во время догрузки](37-start-latency/README.md) | `merged` | [PR №57](https://github.com/andrey03410/hibiki/pull/57), автономно, 834 теста, Chrome на стенде и замеры на проде, [проверка](37-start-latency/verify.md) |
 
 Процесс — [feature](../../.claude/skills/feature/SKILL.md).
 
