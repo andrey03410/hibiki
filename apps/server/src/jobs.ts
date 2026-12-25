@@ -1,4 +1,4 @@
-import { copyComposition, setVisual } from "./visuals";
+import { copyComposition, setVisual, useCopiedSound } from "./visuals";
 import { guardExternalUse } from "./external-uses";
 import { existingVisualUpload, type VisualUpload } from "./visual-upload";
 import { discardReservation } from "./storage-writer";
@@ -689,6 +689,7 @@ export class JobsService {
         acknowledgeExternalUse: true,
       }, {
         signal,
+        sharing: this.sharing,
         validateAccess: async tx => {
           signal.throwIfAborted();
           invariant(await tx.job.count({ where: lease() }), 409, "job_lease", "Задание уже завершено или отменено");
@@ -845,6 +846,7 @@ export class JobsService {
           throw new HttpError(422, "shared_file_unreadable", "Не удалось прочитать исходный файл");
         throw error;
       });
+      await this.db.$transaction(tx => useCopiedSound(tx, job.ownerId, input.itemId, shared.hash));
       await save({ itemId: imported.item.id, reused: imported.reused }, 1, 1);
       return { itemId: imported.item.id, reused: imported.reused };
     }

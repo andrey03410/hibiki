@@ -90,7 +90,7 @@ import { ruleDescription } from "./playlist-rules";
 import { LibraryPages, LibraryCardReader, fetchItems, searchBody, validateOverview } from "./library-pages";
 import { PlayerProvider, usePlayerCommands, usePlayerCard, useQueueEditable } from "./player.tsx";
 import { missingClassification } from "@hibiki/contracts/classification";
-import { deleteSourceBlock } from "./source-delete";
+import { deleteSourceBlock, soundAfterDeletion } from "./source-delete";
 import type { DirectoryVisit } from "./tag-directory";
 import { ActiveFilters, BrowseGrid, FacetBar, LibrarySearchBox, records, ResultsBar, SourceTabs, SourceTrail } from "./LibraryFilters";
 import { addTag, rowSource } from "./library-filters";
@@ -1129,7 +1129,8 @@ const ItemRow = React.memo(function ItemRow({ item, index, catalog, checked, sel
 
   const ownSources = item.sources.filter(source => !source.shared);
   const borrowedOnly = !!item.shared && !ownSources.length;
-  const canCopy = item.shared?.available && item.sources.some(source => source.shared && source.status !== "unavailable");
+  const canCopy = item.shared?.reshare && item.sources.some(source => source.shared && source.status !== "unavailable");
+  const canShare = !borrowedOnly || !!item.shared?.reshare;
   const streamUrl = ownSources.find((source) => source.streamUrl)?.streamUrl;
   const externalUrl = ownSources.find((source) => source.url)?.url;
   const artworkSource = item.sources.find((source) => source.thumbnail);
@@ -1185,14 +1186,14 @@ const ItemRow = React.memo(function ItemRow({ item, index, catalog, checked, sel
           <Pencil size={14} />
           Детали записи
         </button>
-        {!borrowedOnly && <button onFocus={() => void loadSharing()} onPointerEnter={() => void loadSharing()}
+        {canShare && <button onFocus={() => void loadSharing()} onPointerEnter={() => void loadSharing()}
           onClick={() => setShareTarget({ id: item.id, issued: issueShare("item", item.id) })}>
           <Link2 size={14} />
           Поделиться
         </button>}
         {canCopy && <button disabled={copying} onClick={() => void createLocalCopy(item.id)}>
           <Copy size={14} />
-          Создать локальную копию
+          Создать локальную копию{item.shared?.copyBytes ? ` · ${formatMegabytes(item.shared.copyBytes)}` : ""}
         </button>}
         {!borrowedOnly && status === "unavailable" && (
           <button onClick={() => setEditTarget({ id: item.id, focusSource: true })}>
@@ -1394,7 +1395,7 @@ function DeleteSource({ item, source, refresh }: { item: ItemDto; source: Source
   );
   return (
     <div className="source-delete-confirm" role="group" aria-label="Подтверждение удаления файла">
-      <p>Удалить файл <strong>{name}</strong>? Запись, теги, плейлисты и история останутся. Восстановить файл нельзя.</p>
+      <p>Удалить файл <strong>{name}</strong>? Запись, теги, плейлисты и история останутся. {soundAfterDeletion(item, source)}Восстановить файл нельзя.</p>
       {warning.length > 0 && <ExternalUseWarning items={warning} action="Удаление файла" />}
       {error && <p className="small danger-text" role="alert">{error}</p>}
       <div>
@@ -1456,7 +1457,7 @@ function itemPanels(item: ItemDto, refresh: () => Promise<void>, focusSource: bo
         <SourceReplacement item={item} reload={refresh} localOnly={borrowedOnly} focusSource={focusSource} />
       </React.Suspense>
     </>,
-    visual: borrowedOnly ? <p className="drawer-hint">Видеоряд доступен только для своих записей.</p>
+    visual: borrowedOnly && !item.shared!.available ? <p className="drawer-hint">Доступ к звуку этой записи закрыт, поэтому клип сейчас не изменить.</p>
       : <React.Suspense fallback={<div role="status" className="loading-inline">Загружаем…</div>}><VisualEditor key={item.id} item={item} reload={refresh} /></React.Suspense>,
     history: <ItemListeningSummary itemId={item.id} />,
   };

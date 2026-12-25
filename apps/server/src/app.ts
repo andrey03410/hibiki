@@ -342,7 +342,7 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
     const { id, sourceId } = z.object({ id: z.string().min(1).max(256), sourceId: z.string().min(1).max(256) })
       .parse(request.params);
     const result = await deleteSources(db, storageRoot, request.user!.id, [{ itemId: id, sourceId }],
-      { acknowledgeExternalUse: acknowledgedQuery(request.query) });
+      { acknowledgeExternalUse: acknowledgedQuery(request.query), sharing });
     return { deleted: result.deleted, freedBytes: result.freedBytes, item: await library.getItem(request.user!.id, id) };
   });
   app.post("/api/items/import-local", async (request) => {

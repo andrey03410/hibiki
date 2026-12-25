@@ -8,12 +8,15 @@ const hasPublishedQueue = (now: Date) => Prisma.sql`
   w.publishedVersion = w.version AND (w.validUntil IS NULL OR w.validUntil > ${BigInt(+now)})
   AND p.queueIdsJson IS NOT NULL AND p.trackCount IS NOT NULL`;
 
-const borrowedOnly = Prisma.sql`NOT EXISTS (
+// Mirrors `shareable` in sharing.ts: no own source, or an own clip over the author's sound.
+const borrowedOnly = Prisma.sql`(EXISTS (
+  SELECT 1 FROM ItemVisual v WHERE v.itemId = t.recipientItemId AND v.soundSourceId IS NULL
+) OR NOT EXISTS (
   SELECT 1 FROM Source s WHERE s.itemId = t.recipientItemId AND s.ownerId = t.recipientId AND (
     (s.provider = 'youtube' AND s.fileId IS NULL) OR
     (s.provider = 'local' AND EXISTS (SELECT 1 FROM MediaFile f WHERE f.id = s.fileId AND f.ownerId = t.recipientId))
   )
-)`;
+))`;
 
 // For an unpublished manual rule its IDs bound the candidates. An unpublished
 // dynamic rule uses NULL to request the live membership check in ShareLookup.
@@ -56,10 +59,17 @@ export async function countInputs(tx: Tx, target: ShareTarget, now: Date, eager:
 
 export async function upstreamAuthorIds(tx: Tx, targets: ShareTarget[], now: Date, scope: UpstreamScope = {}) {
   const playlists = targets.filter(target => target.kind === "playlist");
-  if (!playlists.length) return [];
+  const records = targets.filter(target => target.kind === "item").map(target => [target.targetId, target.ownerId]);
+  if (!playlists.length && !records.length) return [];
   const authors = await tx.$queryRaw<{ ownerId: string }[]>`
-    ${candidateRows(playlists, now, scope)}
-    SELECT DISTINCT b.originOwnerId AS ownerId FROM borrowed b WHERE EXISTS (
+    ${candidateRows(playlists, now, scope)}, linked AS (
+      SELECT recipientItemId, originOwnerId FROM borrowed
+      UNION ALL
+      SELECT t.recipientItemId, t.originOwnerId FROM json_each(${JSON.stringify(records)}) target
+      JOIN SharedTrack t ON t.recipientItemId = json_extract(target.value, '$[0]') AND t.recipientId = json_extract(target.value, '$[1]')
+      WHERE ${borrowedOnly}
+    )
+    SELECT DISTINCT b.originOwnerId AS ownerId FROM linked b WHERE EXISTS (
       SELECT 1 FROM SharedTrackGrant g JOIN ShareLink l ON l.id = g.shareLinkId
       WHERE g.recipientItemId = b.recipientItemId AND l.ownerId = b.originOwnerId
         AND l.revokedAt IS NULL AND (l.expiresAt IS NULL OR l.expiresAt > ${now.toISOString()})

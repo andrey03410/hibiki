@@ -476,11 +476,12 @@ model VisualTrack {
 
 model ItemVisual {
   itemId String @id
-  soundSourceId String
+  /// Null: the live sound of the received record (SharedTrack), see ShareService.receivedSounds.
+  soundSourceId String?
   soundFileId String?
   visualTrackId String
   item Item @relation(fields: [itemId], references: [id], onDelete: Cascade)
-  soundSource Source @relation(fields: [soundSourceId], references: [id], onDelete: Cascade)
+  soundSource Source? @relation(fields: [soundSourceId], references: [id], onDelete: Cascade)
   soundFile MediaFile? @relation(fields: [soundFileId], references: [id], onDelete: Restrict)
   visualTrack VisualTrack @relation(fields: [visualTrackId], references: [id], onDelete: Restrict)
   @@index([visualTrackId])

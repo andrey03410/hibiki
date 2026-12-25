@@ -157,10 +157,10 @@ export function ShareLinkFields({ link, origin, patch }: {
         <label>
           <input type="checkbox" checked={link.allowReshare ?? false} disabled={busy} aria-describedby={hintId}
             onChange={event => void setPermission(event.target.checked)} />
-          Разрешить слушать в плейлистах других пользователей
+          Разрешить делиться дальше и сохранять копию
         </label>
         <p className="small muted" id={hintId}>
-          Вошедшие в Hibiki пользователи смогут слушать {link.kind === "playlist" ? "ваши записи из этой подборки" : "эту запись"} по уже выданным и будущим ссылкам на чужие плейлисты.
+          Вошедшие в Hibiki пользователи смогут слушать {link.kind === "playlist" ? "ваши записи из этой подборки" : "эту запись"} по уже выданным и будущим ссылкам получателей. Сами получатели смогут создать локальную копию.
           {link.kind === "playlist" && " При изменении состава разрешение действует на записи, которые сейчас входят в подборку."}
         </p>
         {pending === "permission" && <span className="small muted" role="status">Сохраняем разрешение…</span>}
@@ -350,6 +350,7 @@ function SharedMedia({ path, saved, refreshLibrary }: { path: string; saved?: bo
   const positions = available ? orderedSharedItems(available) : [];
   const singleItemId = data?.kind === "item" ? data.items[0]?.id : undefined;
   const singlePlaying = !!singleItemId && player.playing && player.current?.id === player.sharedId(path, singleItemId);
+  const listenOnly = data?.kind === "item" && !!data.items[0]?.shared?.delegated;
   const savedPlaylistId = data?.kind === "playlist" && (savedId ?? data.savedId);
   const alreadySaved = savedId ?? data?.savedId;
   useEffect(() => () => { ++playbackRequest.current; }, []);
@@ -449,7 +450,7 @@ function SharedMedia({ path, saved, refreshLibrary }: { path: string; saved?: bo
               </button>
               {data.kind === "playlist" && <button className="button subtle" type="button" disabled={!data.items.some(item => playbackSources(item, "audio").length) || playingRequest !== undefined}
                 onClick={() => void play(undefined, "audio")}><Headphones size={16} />Слушать</button>}
-              {!saved && (!alreadySaved ?
+              {!saved && !listenOnly && (!alreadySaved ?
                 <button className="button subtle" type="button" disabled={saving !== undefined} onClick={() => void save()}>
                   <FilePlus2 size={16} />{saving === "collection" ? "Добавляем…" : "Добавить в медиатеку"}
                 </button> : savedPlaylistId ?

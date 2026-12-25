@@ -121,3 +121,28 @@ it("discards a detached video copy when the recipient already has the same verif
   const copied = await readdir(join(ctx.root, "imported", ctx.otherUserId), { recursive: true, withFileTypes: true });
   expect(copied.filter(entry => entry.isFile())).toHaveLength(1);
 });
+
+it("keeps a clip over a received sound in a full archive without the author's file", async () => {
+  const { ShareService } = await import("./sharing");
+  const path = join(ctx.root, "received.wav");
+  await writeFile(path, wav(2));
+  const original = (await ctx.library.importLocal(ctx.otherUserId, path)).item;
+  const sharing = new ShareService(ctx.db, ctx.library);
+  const link = await sharing.create(ctx.otherUserId, "item", original.id);
+  const saved = await sharing.save(ctx.userId, new URL(link.url!).pathname.split("/").at(-1)!);
+  const video = join(ctx.root, "own.mp4");
+  await run(["-f", "lavfi", "-i", "testsrc2=size=64x64:rate=25:d=1", "-pix_fmt", "yuv420p", video]);
+  await setVisual(ctx.db, ctx.root, ctx.userId, saved.id, { expectedRevision: 0, uploadPath: video }, { sharing });
+  const full = await transfer(true, "received");
+  expect(full.preview).toMatchObject({ canApply: true });
+  expect(full.preview.missingRoles).toBeUndefined();
+  expect(full.manifest.files.map(file => file.kind)).toEqual(["video"]);
+  expect(full.manifest.items.find(item => item.id === saved.id)).toMatchObject({ sources: [], roles: { visual: {} } });
+  await ctx.db.user.create({ data: { id: "third", login: "third", passwordHash: "test" } });
+  await applyArchive(ctx.db, "third", ctx.root, full);
+  const restored = await ctx.db.item.findFirstOrThrow({ where: { ownerId: "third" }, include: { visual: true } });
+  expect(restored.visual).toMatchObject({ soundSourceId: null });
+  const card = await ctx.library.getItem("third", restored.id);
+  expect(card.visual).toBeUndefined();
+  expect((await roleFile(ctx.db, "third", restored.id, card.visualRevision!, "visual")).file.kind).toBe("video");
+});

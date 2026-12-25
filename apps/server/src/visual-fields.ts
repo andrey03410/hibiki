@@ -11,7 +11,7 @@ export const visualSelect = {
       ownerId: true,
       duration: true,
       signature: true,
-      file: { select: { ownerId: true, path: true } },
+      file: { select: { ownerId: true, path: true, bytes: true } },
     },
   },
 } satisfies Prisma.ItemVisualSelect;

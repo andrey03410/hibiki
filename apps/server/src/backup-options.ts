@@ -120,14 +120,14 @@ type ExportSource = { id: string; provider: string; fileId: string | null; statu
 type OwnedFile = { id: string; path: string; originFileId: string | null };
 
 export function shareSources<T extends ExportSource>(
-  sources: T[], preferred: string | null, sound: string | undefined, files: Map<string, OwnedFile>,
+  sources: T[], preferred: string | null, sound: string | null | undefined, files: Map<string, OwnedFile>,
 ): T[] {
   const local = sources.filter(source => source.provider === "local" && source.fileId &&
     files.has(source.fileId) && !files.get(source.fileId)!.path.startsWith("missing/"));
   const selected = local.find(source => source.id === preferred && source.status === "available")
     ?? local.find(source => source.status === "available") ?? local.find(source => source.reason === "unsupported_codec");
   const selectedFile = selected?.fileId && files.get(selected.fileId);
-  const ids = new Set([selected?.id, sound]);
+  const ids = new Set<string | null | undefined>([selected?.id, sound]);
   if (selectedFile) {
     for (const source of local) {
       const file = files.get(source.fileId!);

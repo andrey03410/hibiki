@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SourceDto } from "@hibiki/contracts";
-import { deleteSourceBlock } from "./source-delete";
+import { deleteSourceBlock, soundAfterDeletion } from "./source-delete";
 
 const local = (id: string, extra: Partial<SourceDto> = {}): SourceDto =>
   ({ id, provider: "local", status: "available", ...extra });
@@ -17,7 +17,16 @@ describe("deleteSourceBlock", () => {
     expect(deleteSourceBlock({ sources: [lone, youtube] }, youtube)).toBe("hidden");
     const borrowed = local("b", { shared: true });
     expect(deleteSourceBlock({ sources: [lone, borrowed] }, borrowed)).toBe("hidden");
-    expect(deleteSourceBlock({ sources: [lone, borrowed] }, lone)).toBe("hidden");
+  });
+  it("offers deletion of a copy while the author's sound is open, with or without an own clip", () => {
+    const copy = local("mp3");
+    const visual = { soundSourceId: "mp3", streamUrl: "", duration: 1, revision: 1 };
+    const sources = [copy, local("b", { shared: true })];
+    expect(deleteSourceBlock({ sources }, copy)).toBeNull();
+    expect(deleteSourceBlock({ sources, visual }, copy)).toBeNull();
+    expect(soundAfterDeletion({ sources, visual }, copy)).toMatch(/Клип останется/);
+    expect(soundAfterDeletion({ sources: [copy, local("flac")] }, copy)).toBe("");
+    expect(deleteSourceBlock({ sources: [copy, local("b", { shared: true, status: "unavailable" })], visual }, copy)).toBe("hidden");
   });
   it("explains protected originals and the sound of a visual", () => {
     const original = local("wav", { status: "unavailable", reason: "unsupported_codec" });

@@ -50,7 +50,7 @@ it("streams a silent video role through an older share, keeps the original sound
     method: "POST",
     url: "/api/share-links",
     cookies: alice,
-    payload: { kind: "item", targetId: song.id },
+    payload: { kind: "item", targetId: song.id, allowReshare: true },
   });
   const sharedUrl = "/api/shared/" + new URL(link.json().url).pathname.split("/").at(-1);
   const url = "/api/items/" + song.id + "/visual";

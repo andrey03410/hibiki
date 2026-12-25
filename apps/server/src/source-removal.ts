@@ -5,6 +5,7 @@ import { removeUnusedArtwork } from "./artwork";
 import { retireUnusedFiles } from "./file-retirement";
 import { lockStorage, recoverWriters } from "./storage-writer";
 import { guardExternalUse } from "./external-uses";
+import type { ReceivedSound, ShareService } from "./sharing";
 
 export type SourceRef = { itemId: string; sourceId: string };
 export const MAX_SOURCE_DELETIONS = 500;
@@ -20,17 +21,17 @@ export async function removeSourcesTx(
   tx: Prisma.TransactionClient,
   ownerId: string,
   refs: SourceRef[],
-  { skipProtected = false } = {},
+  { skipProtected = false, receivedSound }: { skipProtected?: boolean; receivedSound?: ReceivedSoundReader } = {},
 ) {
-  const fileIds: string[] = [];
-  const items = new Map<string, string | null>();
+  const fileIds: Array<string | null> = [];
+  const items = new Map<string, { preferredSourceId: string | null; sharedSound?: true }>();
   const kept: Array<SourceRef & { reason: string }> = [];
   let deleted = 0;
   for (const { itemId, sourceId } of refs) {
     try {
-      const removed = await removeOne(tx, ownerId, itemId, sourceId);
-      fileIds.push(removed.fileId);
-      items.set(itemId, removed.preferredSourceId);
+      const { fileIds: removed, ...state } = await removeOne(tx, ownerId, itemId, sourceId, receivedSound);
+      fileIds.push(...removed);
+      items.set(itemId, { ...items.get(itemId), ...state });
       deleted++;
     } catch (error) {
       if (!skipProtected || !(error instanceof HttpError) || !protectedCodes.has(error.code)) throw error;
@@ -43,12 +44,15 @@ export async function removeSourcesTx(
     freedBytes: retired.bytes,
     removedFiles: retired.count,
     hashes: retired.hashes,
-    items: [...items].map(([itemId, preferredSourceId]) => ({ itemId, preferredSourceId })),
+    items: [...items].map(([itemId, state]) => ({ itemId, ...state })),
     kept,
   };
 }
 
-async function removeOne(tx: Prisma.TransactionClient, ownerId: string, itemId: string, sourceId: string) {
+type ReceivedSoundReader = (itemId: string) => Promise<ReceivedSound | undefined>;
+
+async function removeOne(tx: Prisma.TransactionClient, ownerId: string, itemId: string, sourceId: string,
+  receivedSound?: ReceivedSoundReader) {
   const source = await tx.source.findFirst({
     where: { id: sourceId, itemId, ownerId, item: { ownerId } },
     include: { item: { select: { preferredSourceId: true } } },
@@ -61,10 +65,12 @@ async function removeOne(tx: Prisma.TransactionClient, ownerId: string, itemId: 
     include: { file: { select: { kind: true, duration: true, audioScore: true, originFileId: true } } },
   });
   const playable = others.filter((other) => other.status === "available");
-  invariant(playable.length > 0, 409, "last_source",
+  const visual = await tx.itemVisual.findFirst({ where: { itemId, soundSourceId: sourceId }, select: { soundFileId: true } });
+  // The last own sound of a received record may go while the author's one is open.
+  const received = !playable.some(other => other.provider === "local") ? await receivedSound?.(itemId) : undefined;
+  invariant(playable.length > 0 || received?.playable, 409, "last_source",
     "Это последний доступный источник записи. Удалите запись целиком или сначала добавьте другой источник.");
-  const visual = await tx.itemVisual.findFirst({ where: { itemId, soundSourceId: sourceId }, select: { itemId: true } });
-  invariant(!visual, 409, "visual_sound", "Этот файл даёт звук видеоряду. Сначала снимите видеоряд записи.");
+  invariant(!visual || received?.soundId, 409, "visual_sound", "Этот файл даёт звук видеоряду. Сначала снимите видеоряд записи.");
   const elsewhere = await tx.source.count({ where: { ownerId, fileId: source.fileId, id: { not: sourceId } } });
   if (!elsewhere) {
     const copy = await tx.source.findFirst({
@@ -88,8 +94,17 @@ async function removeOne(tx: Prisma.TransactionClient, ownerId: string, itemId: 
         : { preferredSourceId },
     });
   }
+  if (visual) {
+    // Before the source goes: its removal would cascade to the clip.
+    await tx.itemVisual.update({ where: { itemId }, data: { soundSourceId: null, soundFileId: null } });
+    await tx.item.update({ where: { id: itemId }, data: { visualRevision: { increment: 1 } } });
+  }
+  if (!playable.length && received) {
+    preferredSourceId = null;
+    await tx.item.update({ where: { id: itemId }, data: { preferredSourceId, duration: received.duration, kind: received.kind } });
+  }
   await tx.source.delete({ where: { id: sourceId } });
-  return { fileId: source.fileId, preferredSourceId };
+  return { fileIds: [source.fileId, visual?.soundFileId ?? null], preferredSourceId, ...(visual && { sharedSound: true as const }) };
 }
 
 /** Removes artwork of retired files after the transaction; worker maintenance retries failures. */
@@ -104,10 +119,13 @@ export async function afterSourceRemoval(db: Db, root: string, ownerId: string, 
  * else refers to it.
  */
 export async function deleteSources(db: Db, root: string, ownerId: string, requested: SourceRef[],
-  { acknowledgeExternalUse = false } = {}) {
+  { acknowledgeExternalUse = false, sharing }: {
+    acknowledgeExternalUse?: boolean; sharing?: Pick<ShareService, "receivedSounds">;
+  } = {}) {
   const refs = [...new Map(requested.map(ref => [ref.itemId + "\n" + ref.sourceId, ref])).values()];
   invariant(refs.length > 0 && refs.length <= MAX_SOURCE_DELETIONS, 400, "source_count",
     `Укажите от 1 до ${MAX_SOURCE_DELETIONS} источников`);
+  const received = await sharing?.receivedSounds(ownerId, refs.map(ref => ref.itemId));
   const result = await db.$transaction(async (tx) => {
     await lockStorage(tx);
     // Only marks on exactly these files matter: other files of the record stay for the service.
@@ -117,7 +135,7 @@ export async function deleteSources(db: Db, root: string, ownerId: string, reque
     });
     // The deletion rules refuse first; the warning comes only for a deletion that can happen,
     // and its refusal rolls the removal back with the transaction.
-    const result = await removeSourcesTx(tx, ownerId, refs);
+    const result = await removeSourcesTx(tx, ownerId, refs, { receivedSound: received?.(tx) });
     await guardExternalUse(tx, ownerId, { fileIds: files.map(file => file.fileId!) }, acknowledgeExternalUse);
     return result;
   }, { timeout: 120_000 });

@@ -21,7 +21,8 @@ export function registerVisuals(app: FastifyInstance, root: string) {
     app.jobs.createVisualSource(request.user!.id, params.parse(request.params).id, assignment.parse(request.body)),
   );
   app.put(base + "/visual", (request) =>
-    setVisual(db, root, request.user!.id, params.parse(request.params).id, assignment.parse(request.body)),
+    setVisual(db, root, request.user!.id, params.parse(request.params).id, assignment.parse(request.body),
+      { sharing: app.sharing }),
   );
   app.delete(base + "/visual", (request) =>
     clearVisual(db, root, request.user!.id, params.parse(request.params).id, operation.parse(request.body)),

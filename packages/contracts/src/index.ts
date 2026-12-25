@@ -105,7 +105,8 @@ export interface SourceDto {
 export interface ItemDto {
   audioQuality?: ItemAudioQualityDto;
   visualRevision?: number;
-  visual?: { available?: boolean; streamUrl: string; duration: number; soundSourceId: string; revision: number };
+  /** `shared` marks a clip of the author of a received record; an own clip replaces it for this owner only. */
+  visual?: { available?: boolean; shared?: true; streamUrl: string; duration: number; soundSourceId: string; revision: number };
   id: string;
   title: string;
   originalTitle: string;
@@ -119,7 +120,8 @@ export interface ItemDto {
   performance?: Performance;
   voices?: Voice[];
   preferredSourceId?: string;
-  shared?: { sharedBy: string; available: boolean; delegated?: true };
+  /** `reshare`: the author lets this owner pass the record on and make a local copy of about `copyBytes`. */
+  shared?: { sharedBy: string; available: boolean; delegated?: true; reshare?: true; copyBytes?: number };
   /** Projects of connected services that use this recording (feature 31). */
   externalUses?: ExternalUseDto[];
 }

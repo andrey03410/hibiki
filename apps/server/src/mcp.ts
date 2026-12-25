@@ -218,7 +218,7 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
         portability:
           "library_export_estimate → library_export (light/full/share) → job_get → downloadUrl; library_import_begin (PUT с Content-Range) или library_import_local → job_get preview → library_import_apply",
         sharing:
-          "share_create, share_list, share_set_expiry, share_set_reshare, share_revoke. Владелец исходной ссылки может разрешить слушать запись в чужих плейлистах. В share_open порядок задаёт positions, закрытое место обозначено null. Отдельное сохранение через share_save и копирование через share_copy требуют прямого доступа.",
+          "share_create, share_list, share_set_expiry, share_set_reshare, share_revoke. Полученная запись играет с диска автора и не занимает квоту, свой клип прикрепляется к ней без копии. Владелец исходной ссылки может разрешить делиться записью дальше и копировать её (shared.reshare). В share_open порядок задаёт positions, закрытое место обозначено null. Отдельное сохранение через share_save и копирование через share_copy требуют прямого доступа.",
         constraints: {
           platform: "desktop",
           maxUploadBytes: MAX_MEDIA_UPLOAD_BYTES,
@@ -421,7 +421,7 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
     soundSourceId: id.optional(),
     videoStreamIndex: z.number().int().nonnegative().optional(),
   };
-  tool("media_set_visual", "Взять только видеопоток своего источника и привязать его к звуку выбранной песни. items (до 1000) назначает видеоряд нескольким песням одним пакетным заданием." + EXTERNAL_USE_HINT,
+  tool("media_set_visual", "Взять только видеопоток своего источника и привязать его к звуку выбранной песни. У записи, полученной по ссылке, звук остаётся у автора и не копируется; клип автора заменяется только у вас. items (до 1000) назначает видеоряд нескольким песням одним пакетным заданием." + EXTERNAL_USE_HINT,
     {
       ...visualMutation, itemId: id.optional(), expectedRevision: z.number().int().nonnegative().optional(), acknowledgeExternalUse: ack,
       soundSourceId: id.optional(), videoStreamIndex: z.number().int().nonnegative().optional(), visualSourceId: id.optional(),
@@ -444,9 +444,9 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
       const job = await s.jobs.createVisualSource(ownerId, itemId, { ...rest, visualSourceId, expectedRevision, acknowledgeExternalUse });
       return { ...job, jobId: job.id };
     });
-  tool("media_clear_visual", "Снять назначенный видеоряд песни и вернуть исходное отображение." + EXTERNAL_USE_HINT,
+  tool("media_clear_visual", "Снять назначенный видеоряд песни и вернуть исходное отображение, у полученной записи — версию автора." + EXTERNAL_USE_HINT,
     { ...visualMutation, acknowledgeExternalUse: ack }, ({ itemId, ...input }) => clearVisual(s.db, s.storageRoot, ownerId, itemId, input));
-  tool("media_visual_upload_begin", "Загрузить один клип по ссылке и связать его с песней. Отправьте multipart-поле file и проверьте job_get." + EXTERNAL_USE_HINT,
+  tool("media_visual_upload_begin", "Загрузить один клип по ссылке и связать его с песней, в том числе полученной по ссылке: копия её звука не нужна. Отправьте multipart-поле file и проверьте job_get." + EXTERNAL_USE_HINT,
     { ...visualInputs, acknowledgeExternalUse: ack }, async (input) => {
       const grant = visualGrant(ownerId, input.itemId, input);
       const job = await existingVisualUpload(s.db, ownerId, grant);
@@ -547,13 +547,13 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
   );
   tool(
     "media_delete_sources",
-    "Удалить локальные файлы-источники своих записей, сохраняя записи, теги, плейлисты, историю и ссылки. Например, прежний MP3 после загрузки FLAC. Все пары выполняются вместе или ни одна. Нельзя удалить последний доступный источник, оригинал подготовленной копии и звук видеоряда; ссылки YouTube не удаляются. Если удаляется основной источник, основным становится лучший оставшийся. Файл уходит с диска и из квоты, когда на него больше ничто не ссылается; отмены нет." + EXTERNAL_USE_HINT,
+    "Удалить локальные файлы-источники своих записей, сохраняя записи, теги, плейлисты, историю и ссылки. Например, прежний MP3 после загрузки FLAC. Все пары выполняются вместе или ни одна. Нельзя удалить последний доступный источник, оригинал подготовленной копии и звук видеоряда; ссылки YouTube не удаляются. Исключение — локальная копия записи, полученной по ссылке: пока звук автора доступен (shared.available), копия удаляется, а свой клип остаётся и переходит на звук автора (sharedSound в ответе). Если удаляется основной источник, основным становится лучший оставшийся. Файл уходит с диска и из квоты, когда на него больше ничто не ссылается; отмены нет." + EXTERNAL_USE_HINT,
     {
       sources: z.array(z.object({ itemId: id, sourceId: id })).min(1).max(MAX_SOURCE_DELETIONS),
       confirm: z.literal(true).describe("Подтверждение безвозвратного удаления файлов"),
       acknowledgeExternalUse: ack,
     },
-    (args) => deleteSources(s.db, s.storageRoot, ownerId, args.sources, { acknowledgeExternalUse: args.acknowledgeExternalUse }),
+    (args) => deleteSources(s.db, s.storageRoot, ownerId, args.sources, { acknowledgeExternalUse: args.acknowledgeExternalUse, sharing: s.sharing }),
   );
   tool(
     "tags_list",
@@ -707,7 +707,7 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
       return { ok: true };
     },
   );
-  tool("share_create", "Создать ссылку на свою запись или живой плейлист", {
+  tool("share_create", "Создать ссылку на запись или живой плейлист. Полученной записью (в том числе со своим клипом) можно поделиться, если у неё shared.reshare", {
     kind: z.enum(["item", "playlist"]), targetId: id, expiresAt: expiry.optional(), allowReshare: z.boolean().optional(),
   }, args => s.sharing.create(ownerId, args.kind, args.targetId, args.expiresAt, args.allowReshare));
   tool("share_list", "Показать выданные мной ссылки и их статусы", {},
@@ -715,7 +715,7 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
   tool("share_set_expiry", "Задать срок действующей ссылки или сделать её бессрочной", {
     id, expiresAt: expiry,
   }, args => s.sharing.setExpiry(ownerId, args.id, args.expiresAt));
-  tool("share_set_reshare", "Разрешить или запретить слушать записи этой ссылки в плейлистах других пользователей", {
+  tool("share_set_reshare", "Разрешить или запретить получателям делиться записями этой ссылки дальше и создавать их локальные копии", {
     id, allowReshare: z.boolean(),
   }, args => s.sharing.updateLink(ownerId, args.id, { allowReshare: args.allowReshare }));
   tool("share_revoke", "Досрочно закрыть свою ссылку", { id }, async args => {
@@ -727,7 +727,7 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
   tool("share_save", "Сохранить запись или плейлист по ссылке. itemId выбирает отдельный трек плейлиста", {
     url: shareUrl, itemId: id.optional(),
   }, args => s.sharing.save(ownerId, tokenFromShareUrl(args.url), args.itemId));
-  tool("share_copy", "По просьбе пользователя создать локальную копию общей записи. Возвращает задание", {
+  tool("share_copy", "Только по явной просьбе пользователя: создать локальную копию общей записи. Она занимает место в квоте (примерно shared.copyBytes) и требует разрешения автора (shared.reshare). Для своего клипа копия не нужна. Возвращает задание", {
     itemId: id, mode: z.enum(["audio", "video"]).optional(),
   }, args => s.jobs.create(ownerId, "shared-copy", args));
   tool(
