@@ -2,10 +2,11 @@
 id: 37
 title: Быстрый старт во время догрузки
 track: tech
-stage: build
+stage: merged
 branch: codex/37-start-latency
-pr:
+pr: https://github.com/andrey03410/hibiki/pull/57
 started: 2026-12-25
+merged: 2026-12-25
 ---
 
 # 37. Быстрый старт во время догрузки
@@ -22,9 +23,9 @@ started: 2026-12-25
 - [x] Бриф — [brief.md](brief.md)
 - [x] Техника — [tech.md](tech.md)
 - [x] План — [plan.md](plan.md)
-- [ ] Реализация и QG — [verify.md](verify.md)
-- [ ] Проверка владельцем — автономный режим, без гейта
-- [ ] Влито
+- [x] Реализация и QG — [verify.md](verify.md)
+- [x] Проверка владельцем — автономный режим, без гейта
+- [x] Влито
 
 ## Хвосты
 
