@@ -162,4 +162,4 @@ Douga читает медиатеку участника по `/internal/consume
 
 ## 25 декабря 2026 — просмотр обложек через MCP
 
-`cover_get` показывает агенту текущую картинку записи или плейлиста и её происхождение. [Проверка](features/39-cover-view/verify.md) · PRLINK
+`cover_get` показывает агенту текущую картинку записи или плейлиста и её происхождение. [Проверка](features/39-cover-view/verify.md) · [PR №61](https://github.com/andrey03410/hibiki/pull/61)

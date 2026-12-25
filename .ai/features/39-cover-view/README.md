@@ -4,7 +4,7 @@ title: Просмотр обложек через MCP
 track: product
 stage: merged
 branch: codex/39-cover-view
-pr: PRURL
+pr: https://github.com/andrey03410/hibiki/pull/61
 started: 2026-12-25
 merged: 2026-12-25
 ---
