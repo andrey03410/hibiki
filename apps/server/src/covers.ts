@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
 import type { FastifyRequest } from "fastify";
+import type { ItemDto } from "@hibiki/contracts";
 import { ArtworkCache, imageMime, makeRendition } from "./artwork";
 import type { Db } from "./db";
-import { invariant } from "./errors";
-import { checkStorage, ownerAccess } from "./kaname";
+import { HttpError, invariant } from "./errors";
+import { type Access, canRunHeavy, checkStorage, ownerAccess } from "./kaname";
+import { hydrateLibraryItems, type LibraryService } from "./library";
+import type { ShareService } from "./sharing";
 import { lockStorage } from "./storage-writer";
 
 const maxUploadBytes = 10 * 1024 ** 2;
@@ -92,4 +95,153 @@ export async function receiveCoverUpload(request: FastifyRequest, db: Db, ownerI
     }
     return setCover(db, ownerId, target, Buffer.concat(chunks));
   });
+}
+
+/** Pictures of one answer reach the agent's context, so a request stays small. */
+export const COVER_VIEW_LIMIT = 10;
+const maxViewBytes = 1.5 * 1024 ** 2;
+const youtubeTimeout = 8_000;
+/** Records looked through for a playlist whose catalogue tile is not computed or has no picture. */
+const playlistWindow = 24;
+
+export interface CoverView {
+  itemId?: string;
+  playlistId?: string;
+  title: string;
+  /** own: set by the owner; author: the record came by link; file: embedded in the audio; youtube; none. */
+  source: "own" | "author" | "file" | "youtube" | "none";
+  /** The record whose picture a playlist without an own cover shows; `source` then describes that record. */
+  fromItemId?: string;
+  url?: string;
+  note?: string;
+  picture?: { mime: string; bytes: Buffer };
+}
+type Shown = Pick<CoverView, "source" | "fromItemId" | "url" | "note" | "picture">;
+interface Viewer { library: LibraryService; sharing: ShareService; ownerId: string; access: Access | null }
+
+const none: Shown = { source: "none" };
+const missing = (error: unknown) => {
+  if (error instanceof HttpError && error.status === 404) return undefined;
+  throw error;
+};
+
+async function boundedBody(response: Response) {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  if (!response.body) return undefined;
+  for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+    size += chunk.length;
+    if (size > maxViewBytes) return undefined; // Leaving the loop cancels the download.
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+/** Width from the frame header. */
+function jpegWidth(bytes: Buffer) {
+  for (let at = 2; at + 9 < bytes.length && bytes[at] === 0xff; at += 2 + bytes.readUInt16BE(at + 2)) {
+    const marker = bytes[at + 1]!;
+    if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) return bytes.readUInt16BE(at + 7);
+  }
+  return 0;
+}
+
+/** The host is fixed and the id is checked, so an agent cannot point the server anywhere else. */
+async function youtubePicture(externalId: string): Promise<Shown> {
+  let url = "";
+  for (const size of ["sddefault", "hqdefault"]) {
+    url = `https://i.ytimg.com/vi/${externalId}/${size}.jpg`;
+    try {
+      const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(youtubeTimeout) });
+      if (!response.ok) {
+        await response.body?.cancel();
+        continue;
+      }
+      const bytes = await boundedBody(response);
+      // An unavailable size can come as a grey 120 px placeholder with status 200; the site skips it too.
+      if (bytes && imageMime(bytes) === "image/jpeg" && jpegWidth(bytes) > 120)
+        return { source: "youtube", url, picture: { mime: "image/jpeg", bytes } };
+    } catch { /* The next size, then the address without a picture. */ }
+  }
+  return { source: "youtube", url, note: "YouTube не отдал картинку" };
+}
+
+async function ownedPicture({ library, access }: Viewer, ownerId: string, itemId: string) {
+  return library.artwork.get(ownerId, itemId, canRunHeavy(access) ? "cover" : undefined).catch(missing);
+}
+
+/** The own cover, then the first source that really has a picture: an audio file may have none beside a video. */
+async function itemCover(viewer: Viewer, item: ItemDto): Promise<Shown> {
+  if (item.coverUrl) {
+    const picture = await ownedPicture(viewer, viewer.ownerId, item.id);
+    if (picture) return { source: "own", picture };
+  }
+  const tried = new Set<string>();
+  for (const { thumbnail, externalId } of item.sources) {
+    // Several files of a record share one address.
+    const address = thumbnail?.split("?")[0];
+    if (!address || tried.has(address)) continue;
+    tried.add(address);
+    if (address.startsWith("/api/items/")) {
+      const picture = await ownedPicture(viewer, viewer.ownerId, item.id);
+      if (picture) return { source: "file", picture };
+    } else if (address.startsWith("/api/shared-items/")) {
+      const origin = await viewer.sharing.artworkOrigin(viewer.ownerId, { kind: "item", id: item.id }).catch(missing);
+      const picture = origin && await ownedPicture(viewer, origin.ownerId, origin.itemId);
+      if (picture) return { source: "author", picture };
+    } else if (externalId && /^[\w-]{11}$/.test(externalId)) return youtubePicture(externalId);
+  }
+  return none;
+}
+
+async function itemCards({ library, sharing, ownerId }: Viewer, ids: string[]) {
+  await sharing.prefetchForViewer(ownerId, ids);
+  return library.db.$transaction(tx => hydrateLibraryItems(tx, ownerId, ids, true, library));
+}
+
+async function playlistCover(viewer: Viewer, playlist: { id: string; coverId: string | null; coverUrlsJson: string | null }): Promise<Shown> {
+  const { library, ownerId, access } = viewer;
+  if (playlist.coverId) {
+    const picture = await library.artwork.playlist(ownerId, playlist.id, canRunHeavy(access) ? "cover" : undefined).catch(missing);
+    if (picture) return { source: "own", picture };
+  }
+  const ids = await library.db.$transaction(tx => library.playlistIds(tx, ownerId, playlist.id));
+  // The very picture of the catalogue tile. It can lag behind an edited playlist until the worker recounts it.
+  const [url = ""] = JSON.parse(playlist.coverUrlsJson ?? "[]") as string[];
+  const video = /^https:\/\/i\.ytimg\.com\/vi\/([\w-]{11})\//.exec(url)?.[1];
+  const local = /^\/api\/items\/([^/]+)\/artwork/.exec(url)?.[1];
+  const tile = video || local ? await library.db.item.findFirst({
+    where: { ownerId, ...(video ? { sources: { some: { provider: "youtube", externalId: video } } } : { id: decodeURIComponent(local!) }) },
+    select: { id: true, coverId: true },
+  }) : null;
+  if (tile && ids.includes(tile.id)) {
+    if (video && !tile.coverId) return { ...await youtubePicture(video), fromItemId: tile.id };
+    const picture = await ownedPicture(viewer, ownerId, tile.id);
+    if (picture) return { source: tile.coverId ? "own" : "file", picture, fromItemId: tile.id };
+  }
+  // Otherwise the first record with a picture, as the playlist page does.
+  for (const item of await itemCards(viewer, ids.slice(0, playlistWindow))) {
+    const shown = await itemCover(viewer, item);
+    // A silent YouTube still names the cover; trying other records would show a different one.
+    if (shown.source !== "none") return { ...shown, fromItemId: item.id };
+  }
+  return none;
+}
+
+/** Current covers with their pictures, records first, in the order of the request. */
+export async function viewCovers(viewer: Viewer, target: CoverTarget): Promise<CoverView[]> {
+  const { library: { db }, ownerId } = viewer;
+  invariant(target.itemIds.length + target.playlistIds.length <= COVER_VIEW_LIMIT, 400, "cover_view_limit",
+    `За один вызов можно посмотреть до ${COVER_VIEW_LIMIT} обложек`);
+  const { itemIds, playlistIds } = await checkCoverTarget(db, ownerId, target);
+  const playlists = await db.playlist.findMany({
+    where: { ownerId, id: { in: playlistIds } }, select: { id: true, title: true, coverId: true, coverUrlsJson: true },
+  });
+  const views = await Promise.all([
+    ...(await itemCards(viewer, itemIds)).map(async item => ({ itemId: item.id, title: item.title, ...await itemCover(viewer, item) })),
+    ...playlistIds.flatMap(id => playlists.filter(row => row.id === id)).map(async row =>
+      ({ playlistId: row.id, title: row.title, ...await playlistCover(viewer, row) })),
+  ]);
+  return views.map((view: CoverView) => view.picture && view.picture.bytes.length > maxViewBytes
+    ? { ...view, picture: undefined, note: "Картинка слишком большая для ответа" } : view);
 }

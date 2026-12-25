@@ -233,7 +233,7 @@ export function jobDto(row: {
   };
 }
 export class LibraryService {
-  private readonly artwork: ArtworkService;
+  readonly artwork: ArtworkService;
   private readonly liveQueues = new Map<string, {
     version: number; changeToken: string; calculatedAt: number; validUntil: number; ids: string[];
   }>();

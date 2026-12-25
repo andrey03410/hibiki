@@ -5,11 +5,11 @@ import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import ffmpeg from "ffmpeg-static";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "./app";
 import { pruneArtworkCache } from "./artwork";
 import { mediaBytes } from "./kaname";
-import { testContext } from "./test-utils";
+import { testContext, wav } from "./test-utils";
 
 let ctx: Awaited<ReturnType<typeof testContext>>;
 let app: Awaited<ReturnType<typeof createApp>>;
@@ -20,7 +20,7 @@ beforeEach(async () => {
   endpoint = await app.listen({ host: "127.0.0.1", port: 0 });
   client = await connect(ctx.userId);
 });
-afterEach(async () => { await client.close(); await app.close(); await ctx.close(); });
+afterEach(async () => { vi.restoreAllMocks(); await client.close(); await app.close(); await ctx.close(); });
 
 async function connect(userId: string) {
   const { token } = await app.auth.createToken(userId, "covers");
@@ -175,5 +175,124 @@ describe("own covers through MCP", () => {
     expect(card.sources[0].thumbnail).toBe(card.coverUrl);
     expect((await get(friend, card.coverUrl)).rawPayload).not.toEqual(authors.rawPayload);
     expect((await get(friend, opened.sources[0].thumbnail!)).rawPayload).toEqual(authors.rawPayload);
+  });
+
+  async function view(args: Record<string, unknown>, who = client) {
+    const result = await who.callTool({ name: "cover_get", arguments: args });
+    const [text, ...images] = result.content as Array<{ type: string; text: string; data: string; mimeType: string }>;
+    if (result.isError) throw Object.assign(new Error(text!.text), JSON.parse(text!.text).error);
+    expect(images.every(image => image.type === "image")).toBe(true);
+    return { covers: JSON.parse(text!.text).covers as any[], images: images.map(image => ({ mime: image.mimeType, bytes: Buffer.from(image.data, "base64") })) };
+  }
+  /** Answers only the YouTube picture host; everything else goes to the network as before. */
+  function youtubePictures(answer: (url: string) => Response) {
+    const real = globalThis.fetch, asked: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (new URL(url).hostname !== "i.ytimg.com") return real(input, init);
+      asked.push(url);
+      return answer(url);
+    });
+    return asked;
+  }
+  async function song(name: string, cover?: Buffer) {
+    const plain = join(ctx.root, name + ".wav"), path = join(ctx.root, name + (cover ? ".mp3" : ".wav"));
+    await writeFile(plain, wav(1));
+    if (cover) {
+      const art = join(ctx.root, name + ".png");
+      await writeFile(art, cover);
+      await promisify(execFile)(String(ffmpeg), ["-loglevel", "error", "-i", plain, "-i", art, "-map", "0:a", "-map", "1:v", "-c:v", "copy", "-disposition:v", "attached_pic", path]);
+    }
+    return (await ctx.library.importLocal(ctx.userId, path)).item;
+  }
+
+  it("shows the current cover of records with its origin, in the order of the request", async () => {
+    const jpeg = await picture("yellow", "480x360", "yt.jpg"), placeholder = await picture("gray", "120x90", "gray.jpg");
+    const asked = youtubePictures(url => new Response(new Uint8Array(url.includes("sddefault") ? placeholder : jpeg)));
+    const own = await youtube(ctx.userId, "aaaaaaaaaaa"), video = await youtube(ctx.userId, "bbbbbbbbbbb");
+    const tagged = await song("tagged", await picture("green", "800x800")), bare = await song("bare");
+    await change({ itemIds: [own.id] }, await picture("red"));
+    const { covers: list, images } = await view({ itemIds: [video.id, own.id, bare.id, tagged.id] });
+    expect(list.map(({ itemId, source, image }) => [itemId, source, image])).toEqual([
+      [video.id, "youtube", 1], [own.id, "own", 2], [bare.id, "none", undefined], [tagged.id, "file", 3],
+    ]);
+    expect(asked).toEqual(["sddefault", "hqdefault"].map(size => `https://i.ytimg.com/vi/bbbbbbbbbbb/${size}.jpg`));
+    expect(images.map(image => image.mime)).toEqual(["image/jpeg", "image/webp", "image/webp"]);
+    expect(images[0]!.bytes).toEqual(jpeg);
+    expect(images.slice(1).map(image => width(image.bytes))).toEqual([640, 640]);
+    expect(list[1]).toMatchObject({ title: "aaaaaaaaaaa", mime: "image/webp", bytes: images[1]!.bytes.length });
+  });
+
+  it("shows the cover of a playlist: own, then the one the catalogue takes from its records", async () => {
+    const bare = await song("bare"), tagged = await song("tagged", await picture("green", "800x800"));
+    const definition = (ids: string[]) => ({ version: 1 as const, sort: "source" as const, rule: { type: "items" as const, ids } });
+    const list = await ctx.library.savePlaylist(ctx.userId, { title: "P", definition: definition([bare.id, tagged.id]) });
+    const empty = await ctx.library.savePlaylist(ctx.userId, { title: "E", definition: definition([bare.id]) });
+    const fresh = await view({ playlistIds: [list.id, empty.id] });
+    expect(fresh.covers).toMatchObject([{ playlistId: list.id, title: "P", source: "file", fromItemId: tagged.id, image: 1 }, { playlistId: empty.id, source: "none" }]);
+    while (await ctx.library.refreshDuePlaylistCounts());
+    expect((await view({ playlistIds: [list.id] })).covers[0]).toMatchObject({ source: "file", fromItemId: tagged.id });
+    // The first picture lies beyond the first records: only the computed tile knows it.
+    const bareIds = await Promise.all(Array.from({ length: 25 }, async (_, i) => {
+      const id = "bare-" + i;
+      await ctx.db.item.create({ data: { id, ownerId: ctx.userId, kind: "audio", title: id, originalTitle: id } });
+      return id;
+    }));
+    const video = await youtube(ctx.userId, "bbbbbbbbbbb");
+    youtubePictures(() => { throw new TypeError("fetch failed"); });
+    const long = await ctx.library.savePlaylist(ctx.userId, { title: "L", definition: definition([...bareIds, video.id]) });
+    while (await ctx.library.refreshDuePlaylistCounts());
+    expect((await view({ playlistIds: [long.id] })).covers[0]).toMatchObject({ source: "youtube", fromItemId: video.id, note: expect.any(String) });
+    await change({ playlistIds: [list.id] }, await picture("blue"));
+    const own = await view({ playlistIds: [list.id] });
+    expect(own.covers[0]).toMatchObject({ source: "own", image: 1 });
+    expect(own.covers[0].fromItemId).toBeUndefined();
+    expect(own.images[0]!.bytes).not.toEqual(fresh.images[0]!.bytes);
+  });
+
+  it("takes the video's picture when the audio file of the same record has none, exactly as the catalogue tile", async () => {
+    const jpeg = await picture("yellow", "480x360", "yt.jpg");
+    const asked = youtubePictures(() => new Response(new Uint8Array(jpeg)));
+    const first = await youtube(ctx.userId, "bbbbbbbbbbb"), second = await youtube(ctx.userId, "ccccccccccc");
+    await writeFile(join(ctx.root, "bare.wav"), wav(1));
+    await ctx.library.importLocal(ctx.userId, join(ctx.root, "bare.wav"), { itemId: first.id });
+    for (const ids of [[first.id], [second.id, first.id]])
+      expect((await view({ itemIds: ids })).covers.find(cover => cover.itemId === first.id)).toMatchObject({ source: "youtube" });
+    const list = await ctx.library.savePlaylist(ctx.userId, { title: "P", definition: { version: 1, sort: "source", rule: { type: "items", ids: [first.id, second.id] } } });
+    for (const ready of [false, true]) {
+      if (ready) while (await ctx.library.refreshDuePlaylistCounts());
+      asked.length = 0;
+      expect((await view({ playlistIds: [list.id] })).covers[0]).toMatchObject({ source: "youtube", fromItemId: first.id, image: 1 });
+      expect(asked).toEqual(["https://i.ytimg.com/vi/bbbbbbbbbbb/sddefault.jpg"]);
+    }
+    await change({ itemIds: [first.id] }, await picture("red"));
+    expect((await view({ playlistIds: [list.id] })).covers[0]).toMatchObject({ source: "own", fromItemId: first.id });
+  });
+
+  it("keeps covers of others closed and shows the author's one only while the link works", async () => {
+    const tagged = await song("tagged", await picture("green", "800x800"));
+    const other = await connect(ctx.otherUserId);
+    await expect(view({ itemIds: [tagged.id] }, other)).rejects.toMatchObject({ code: "item_not_found" });
+    const link = await app.sharing.create(ctx.userId, "item", tagged.id);
+    const saved = await app.sharing.save(ctx.otherUserId, link.url!.split("/").at(-1)!);
+    expect((await view({ itemIds: [saved.id] }, other)).covers[0]).toMatchObject({ source: "author", image: 1 });
+    await app.sharing.revoke(ctx.userId, link.id);
+    expect(await view({ itemIds: [saved.id] }, other)).toMatchObject({ covers: [{ source: "none" }], images: [] });
+    await change({ itemIds: [saved.id] }, await picture("blue"), other);
+    expect((await view({ itemIds: [saved.id] }, other)).covers[0]).toMatchObject({ source: "own", image: 1 });
+    await other.close();
+  });
+
+  it("keeps the answer when YouTube does not give a picture, and limits a request", async () => {
+    const video = await youtube(ctx.userId, "bbbbbbbbbbb"), next = await youtube(ctx.userId, "ccccccccccc"), last = await youtube(ctx.userId, "ddddddddddd");
+    youtubePictures(url => {
+      if (url.includes("bbb")) throw new TypeError("fetch failed");
+      return url.includes("ccc") ? new Response("<html>") : new Response(new Uint8Array(3 * 1024 ** 2).fill(255));
+    });
+    const { covers: list, images } = await view({ itemIds: [video.id, next.id, last.id] });
+    expect(images).toEqual([]);
+    for (const cover of list) expect(cover).toMatchObject({ source: "youtube", url: expect.stringContaining("https://i.ytimg.com/vi/"), note: expect.any(String) });
+    await expect(view({})).rejects.toMatchObject({ code: "cover_target" });
+    await expect(view({ itemIds: Array.from({ length: 6 }, (_, i) => "i" + i), playlistIds: Array.from({ length: 6 }, (_, i) => "p" + i) })).rejects.toMatchObject({ code: "cover_view_limit" });
   });
 });
