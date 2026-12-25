@@ -40,6 +40,11 @@ type Attempt = Selection & {
   stalls: number;
   stallMs: number;
   stalledAt?: number;
+  seekMs: number;
+  seekAt?: number;
+  retries: number;
+  format?: string;
+  previousFormat?: string;
   listened: number;
   seeks: number;
   covered: number;
@@ -107,6 +112,9 @@ export function createListeningTracker(
   let selected: Selection | undefined;
   let current: Attempt | undefined;
   let requestedAt: number | undefined;
+  let format: string | undefined;
+  let previousFormat: string | undefined;
+  let retries = 0;
   let preference: Pick<HistoryPreference, "enabled" | "serverTime" | "recordAfter"> | undefined;
   let offset = 0;
   const pending: Draft[] = [];
@@ -116,7 +124,7 @@ export function createListeningTracker(
   }
   function publish(draft: Draft) {
     if (!preference?.enabled) return;
-    const { attempt, at, reason, duration, maxPlaybackRate, listened, covered, seeks, startMs, stalls, stallMs } = draft;
+    const { attempt, at, reason, duration, maxPlaybackRate, listened, covered, seeks, startMs, stalls, stallMs, seekMs } = draft;
     const start = serverStart(attempt);
     if (start <= preference.recordAfter) return;
     send({
@@ -126,14 +134,17 @@ export function createListeningTracker(
       playlistId: attempt.playlistId,
       trigger: attempt.trigger,
       endedAt: new Date(start + Math.floor(at - attempt.startedAt)).toISOString(),
-      reason, duration, maxPlaybackRate, listened, covered, seeks, startMs, stalls, stallMs,
+      reason, duration, maxPlaybackRate, listened, covered, seeks, startMs, stalls, stallMs, seekMs,
+      retries: draft.retries, format: draft.format, previousFormat: draft.previousFormat,
     });
   }
   function snapshot(attempt: Attempt, reason: Draft["reason"], at = now()) {
     attempt.lastSent = at;
-    const { duration, maxPlaybackRate, listened, covered, seeks, startMs, stalls, stallMs, stalledAt } = attempt;
+    const { duration, maxPlaybackRate, listened, covered, seeks, startMs, stalls, stallMs, stalledAt, seekMs, seekAt } = attempt;
     const draft = { attempt, reason, at, duration, maxPlaybackRate, listened, covered, seeks, startMs, stalls,
-      stallMs: Math.round(stallMs + (stalledAt === undefined ? 0 : at - stalledAt)) };
+      stallMs: Math.round(stallMs + (stalledAt === undefined ? 0 : at - stalledAt)),
+      seekMs: Math.round(seekMs + (seekAt === undefined ? 0 : at - seekAt)),
+      retries: attempt.retries, format: attempt.format, previousFormat: attempt.previousFormat };
     if (preference) publish(draft);
     else {
       if (pending.length === pageWarmupBuffer) pending.shift();
@@ -141,7 +152,11 @@ export function createListeningTracker(
     }
   }
   function finish(reason: ListeningEnd) {
-    if (current) snapshot(current, reason);
+    if (current) {
+      snapshot(current, reason);
+      previousFormat = current.format;
+      retries = 0;
+    }
     current = undefined;
     requestedAt = undefined;
     if (selected) selected = { ...selected, trigger: "manual" };
@@ -153,6 +168,10 @@ export function createListeningTracker(
 
   function endWait(at = now()) {
     requestedAt = undefined;
+    if (current?.seekAt !== undefined) {
+      current.seekMs += at - current.seekAt;
+      current.seekAt = undefined;
+    }
     if (current?.stalledAt === undefined) return;
     current.stallMs += at - current.stalledAt;
     current.stalledAt = undefined;
@@ -161,14 +180,26 @@ export function createListeningTracker(
     waiting(networkStall = true) {
       if (!selected || preference?.enabled === false) return;
       if (!current) requestedAt ??= now();
-      else if (networkStall && current.stalledAt === undefined) {
+      else if (networkStall && current.stalledAt === undefined && current.seekAt === undefined) {
         current.stalledAt = now();
         current.stalls++;
       }
     },
     endWait,
+    /** The listener moved the position and playback waits for data there. */
+    seekWaiting() {
+      if (current && current.stalledAt === undefined) current.seekAt ??= now();
+    },
+    /** MIME type of the source chosen for the selected item. */
+    describe(mime: string | undefined) { format = mime; },
+    /** Also counts requests repeated before the first sound. */
+    retried() {
+      if (current) current.retries++;
+      else if (selected) retries++;
+    },
     select(item: ItemDto | null, playlistId?: string, trigger: ListeningTrigger = "manual") {
       finish("interrupted");
+      if (selected?.item.id !== item?.id) retries = 0;
       selected = item ? { item, playlistId, trigger } : undefined;
     },
     playing(position: number, duration?: number, playbackRate?: number) {
@@ -181,7 +212,7 @@ export function createListeningTracker(
           ...selected, uuid: uuid(), startedAt: at, lastSent: at,
           listened: 0, covered: 0, seeks: 0, ranges: [], playing: true,
           startMs: requestedAt === undefined ? undefined : Math.round(at - requestedAt),
-          stalls: 0, stallMs: 0,
+          stalls: 0, stallMs: 0, seekMs: 0, retries, format, previousFormat,
           playbackRate: rate, maxPlaybackRate: rate,
         };
         // Events after an observed reset/opt-in belong to the new generation,

@@ -77,16 +77,18 @@ function get(path: string, headers = ownerHeaders) {
 describe("attempts", () => {
   it("folds cumulative playback timing into the private journal and CSV", async () => {
     const initial = { ...attempt({ reason: "playing", elapsed: 0, listened: 0, covered: 0 }),
-      startMs: 600, stalls: 0, stallMs: 0 };
+      startMs: 600, stalls: 0, stallMs: 0, format: "audio/ogg", previousFormat: "audio/flac", retries: 1, seekMs: 0 };
     expect((await post("/attempts", initial)).statusCode).toBe(200);
     const final = { ...initial, reason: "ended", endedAt: new Date(start + 8000).toISOString(),
-      stalls: 2, stallMs: 1400 };
+      stalls: 2, stallMs: 1400, seekMs: 3800 };
     expect((await post("/attempts", final)).statusCode).toBe(200);
     expect((await post("/attempts", initial)).statusCode).toBe(200);
     expect((await get("/attempts")).json().attempts).toEqual([
-      expect.objectContaining({ startMs: 600, stalls: 2, stallMs: 1400 }),
+      expect.objectContaining({ startMs: 600, stalls: 2, stallMs: 1400, seekMs: 3800, retries: 1,
+        format: "audio/ogg", previousFormat: "audio/flac" }),
     ]);
     expect((await get("/attempts.csv")).body).toContain("startMs");
+    expect((await get("/attempts.csv")).body).toContain('"seekMs","retries","format","previousFormat"');
   });
 
   it("counts actual start immediately and folds reordered and duplicate snapshots into one final row", async () => {

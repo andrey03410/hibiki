@@ -466,7 +466,7 @@ export async function decorateSharedItems(
 }
 
 export class ShareService {
-  constructor(private db: Db, private library: LibraryService) {}
+  constructor(readonly db: Db, private library: LibraryService) {}
 
   private async withViewer<T>(viewerId: string, run: (lookup: ShareLookup) => Promise<T>, proofs: AuthorProof[] = []) {
     return this.db.$transaction(async tx => {

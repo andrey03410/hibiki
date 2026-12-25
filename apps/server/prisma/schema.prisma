@@ -142,9 +142,22 @@ model MediaFile {
   sources Source[]
   visualTracks VisualTrack[]
   visualSounds ItemVisual[]
+  audioIndex AudioIndex?
   @@unique([ownerId, hash])
   @@index([hash, bytes])
   @@index([qualityVersion, id])
+}
+
+/// Prepared FLAC header with a seek table. Derived data, written only by the worker.
+model AudioIndex {
+  fileId String @id
+  ownerId String
+  version Int
+  fileBytes BigInt
+  audioStart BigInt
+  header Bytes
+  file MediaFile @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  @@index([ownerId])
 }
 
 model Tag {
@@ -254,6 +267,11 @@ model ListeningAttempt {
   startMs Int?
   stalls Int @default(0)
   stallMs Int @default(0)
+  /// Waiting after a seek, repeated media requests and MIME types around a track switch.
+  seekMs Int @default(0)
+  retries Int @default(0)
+  format String?
+  previousFormat String?
   bytes Int
   owner User @relation(fields: [ownerId], references: [id], onDelete: Cascade)
   @@index([ownerId, startedAt, id])

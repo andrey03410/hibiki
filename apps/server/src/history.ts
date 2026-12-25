@@ -165,6 +165,10 @@ async function recordAttempt(db: Db, ownerId: string, input: z.infer<typeof atte
       startMs: previous?.startMs ?? input.startMs ?? null,
       stalls: Math.max(previous?.stalls ?? 0, input.stalls ?? 0),
       stallMs: Math.max(previous?.stallMs ?? 0, Math.min(elapsedMs, input.stallMs ?? 0)),
+      seekMs: Math.max(previous?.seekMs ?? 0, Math.min(elapsedMs, input.seekMs ?? 0)),
+      retries: Math.max(previous?.retries ?? 0, input.retries ?? 0),
+      format: previous?.format ?? input.format ?? null,
+      previousFormat: previous?.previousFormat ?? input.previousFormat ?? null,
     };
     const covered = Math.min(input.covered, elapsed * (input.maxPlaybackRate ?? 1), duration ?? Infinity);
     let result: z.infer<typeof outcome> = "partial";
@@ -305,12 +309,14 @@ const csvLine = (fields: Parameters<typeof csvField>[0][]) => fields.map(csvFiel
 
 async function* attemptsCsv(db: Db, where: Prisma.ListeningAttemptWhereInput) {
   yield "\uFEFF" + csvLine(["id", "itemId", "itemTitle", "playlistId", "playlistTitle", "startedAt", "endedAt",
-    "trigger", "outcome", "reason", "listenedSeconds", "seeks", "startMs", "stalls", "stallMs"]);
+    "trigger", "outcome", "reason", "listenedSeconds", "seeks", "startMs", "stalls", "stallMs",
+    "seekMs", "retries", "format", "previousFormat"]);
   let cursor: Cursor | undefined;
   for (;;) {
     const rows = await attemptBatch(db, where, batchSize, cursor);
     for (const a of rows) yield csvLine([a.id, a.itemId, a.itemTitle, a.playlistId,
-      a.playlistTitle, a.startedAt, a.endedAt, a.trigger, a.outcome, a.reason, a.listened, a.seeks, a.startMs, a.stalls, a.stallMs]);
+      a.playlistTitle, a.startedAt, a.endedAt, a.trigger, a.outcome, a.reason, a.listened, a.seeks, a.startMs, a.stalls, a.stallMs,
+      a.seekMs, a.retries, a.format, a.previousFormat]);
     if (rows.length < batchSize) break;
     cursor = position(rows[rows.length - 1]!);
   }

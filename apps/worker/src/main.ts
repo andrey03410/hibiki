@@ -1,6 +1,7 @@
 import path from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { pruneArtworkCache } from "../../server/src/artwork.js";
+import { backfillAudioIndexes } from "../../server/src/audio-index.js";
 import { createDb } from "../../server/src/db.js";
 import { LibraryService } from "../../server/src/library.js";
 import { JobsService } from "../../server/src/jobs.js";
@@ -79,6 +80,20 @@ if (process.argv.includes("--diagnostics")) {
       await setTimeout(delay, undefined, { signal: abort.signal }).catch(() => {});
     }
   })();
+  // New FLAC files get their seek index soon after an import, so the first play does
+  // not wait for a scan. A short rest leaves the processor to playback.
+  const audioIndexes = (async () => {
+    while (!abort.signal.aborted) {
+      try {
+        const result = await backfillAudioIndexes(db, storageRoot, { signal: abort.signal, restMs: 150 });
+        if (result.stored) console.log("Индексы FLAC:", result);
+      } catch (error) {
+        if (abort.signal.aborted) break;
+        console.error("Ошибка подготовки индексов FLAC:", error instanceof Error ? error.message : String(error));
+      }
+      await setTimeout(30_000, undefined, { signal: abort.signal }).catch(() => {});
+    }
+  })();
   const playlistCounts = (async () => {
     while (!abort.signal.aborted) {
       try {
@@ -124,7 +139,7 @@ if (process.argv.includes("--diagnostics")) {
     }
   } finally {
     abort.abort();
-    await Promise.all([jobs.stop(), syncChecks, audioTracks, playback, artworkCleanup, playlistCounts, qualityChecks]);
+    await Promise.all([jobs.stop(), syncChecks, audioTracks, playback, artworkCleanup, playlistCounts, qualityChecks, audioIndexes]);
     await db.$disconnect();
   }
 }

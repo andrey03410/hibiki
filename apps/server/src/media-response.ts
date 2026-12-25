@@ -3,7 +3,8 @@ import { Readable } from "node:stream";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { mediaRangeStream } from "./media-pacing";
 import { invariant } from "./errors";
-import { buildFlacView } from "./flac-view";
+import { flacView } from "./audio-index";
+import type { Db } from "./db";
 import { fullSpeedMedia } from "./kaname";
 import { readOnlyMediaFlags } from "./media-playback";
 import { buildAudioView, buildVideoView, readAudioRange, type AudioView } from "./mp4-audio";
@@ -44,7 +45,7 @@ function byteRange(header: string, size: number) {
   return Number.isSafeInteger(start) && start <= end && start < size ? { start, end } : null;
 }
 
-export async function sendMediaFile(request: FastifyRequest, reply: FastifyReply, path: string,
+export async function sendMediaFile(db: Db, request: FastifyRequest, reply: FastifyReply, path: string,
   file: { id: string; hash: string; mime: string }, audio: boolean | number, etag = file.hash) {
   const handle = await open(path, readOnlyMediaFlags).catch(() => undefined);
   invariant(handle, 404, "file_not_found", "Файл не найден");
@@ -61,7 +62,7 @@ export async function sendMediaFile(request: FastifyRequest, reply: FastifyReply
       const flac = file.mime === "audio/flac";
       invariant(flac || file.mime === "video/mp4", 404, "audio_view_missing", "Звуковая дорожка недоступна");
       view = await cachedView(JSON.stringify([file.mime, file.id, file.hash, info.size, info.mtimeMs]),
-        () => flac ? buildFlacView(handle, info.size) : buildAudioView(handle, info.size));
+        () => flac ? flacView(db, file.id, handle, info.size) : buildAudioView(handle, info.size));
       invariant(view, 404, "audio_view_missing", "Звуковая дорожка недоступна");
       reply.header("etag", `"${etag}-${flac ? "f1" : "a1"}"`);
     }
