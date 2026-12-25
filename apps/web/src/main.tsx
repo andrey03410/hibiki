@@ -979,6 +979,16 @@ function QueueActions({item, active, playlistId}: {item:ItemDto; active:boolean;
   </>;
 }
 
+/** The row menu opens to the side with room: the player bar and the page edge never cover it. */
+function placeRowMenu(menu: HTMLElement | null) {
+  const row = menu?.parentElement?.getBoundingClientRect();
+  if (!menu || !row) return;
+  const below = (document.querySelector(".mini-player-body")?.getBoundingClientRect().top ?? innerHeight) - row.bottom - 14;
+  const up = menu.offsetHeight > below && row.top > below;
+  menu.classList.toggle("up", up);
+  menu.style.maxHeight = `${Math.max(180, (up ? row.top : below) - 6)}px`;
+}
+
 type ItemRowProps = Pick<ItemTableProps, "selectedTags" | "showMissing" | "onPerformance" | "reorder" | "onTag" | "playlistId" | "reasons"> & {
   item: ItemDto; index: number; catalog: TagCatalog; checked?: boolean; last: boolean; inLibrary: boolean; large?: boolean;
   /** Some rows are selected: on the phone a tap toggles selection (task 29, P07). */
@@ -1176,7 +1186,7 @@ const ItemRow = React.memo(function ItemRow({ item, index, catalog, checked, sel
       <summary aria-label={`Действия с ${item.title}`}>
         <MoreHorizontal size={19} />
       </summary>
-      {menuOpen && <div className="dropdown" onClick={(event) => {
+      {menuOpen && <div className="dropdown" ref={placeRowMenu} onClick={(event) => {
         if (event.target instanceof Element && event.target.closest("button:not(:disabled), a")) {
           const details = event.currentTarget.parentElement;
           if (details instanceof HTMLDetailsElement) {
@@ -2093,7 +2103,7 @@ function PlaylistEditor({
               />
             </label>
             <label>
-              Описание <span className="muted">· необязательно</span>
+              <span>Описание <span className="muted">(необязательно)</span></span>
               <textarea
                 rows={2}
                 value={description}
@@ -2149,7 +2159,7 @@ function PlaylistEditor({
             </>}
           </div>
           {editRules && <aside className="preview-panel">
-            <span className="eyebrow">ПРЕДПРОСМОТР</span>
+            <span className="eyebrow">Предпросмотр</span>
             <h3>
               {previewBusy ? (
                 <>

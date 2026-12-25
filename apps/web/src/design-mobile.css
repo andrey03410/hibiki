@@ -305,7 +305,7 @@
   .page-head { gap: 10px; } .page-head > div:first-child { flex: 1 1 200px; } .page-search { order: 9; flex: 1 0 100%; max-width: none; }
   .page-head > .ds-pill { order: 8; } .page-head .button.primary { flex: none; }
   .back-link { min-height: var(--touch); margin: -6px 0 4px -9px; }
-  .ds-seg { max-width: 100%; } .ds-seg > button, .library-segmented > button { height: 38px; }
+  .ds-seg { max-width: 100%; } .ds-seg > button, .library-segmented > button { height: 40px; } .job-body details > summary { min-height: 40px; align-content: center; }
 
   /* ---------- jobs ---------- */
   .job-card { padding: 14px; gap: 10px 12px; }
@@ -394,7 +394,7 @@
   .watch-show { padding-top: 52px; } .watch-media { padding: 9px; border-radius: 26px; width: min(100%, (100cqh - 52px) * 16 / 9); } .is-audio .watch-media { width: min(100%, 100cqh - 52px); }
   .watch-media > :not(.clip-status), .audio-cover { border-radius: 18px; } .watch-media .composition-clip { inset: 9px; width: calc(100% - 18px); height: calc(100% - 18px); }
   .watch-stage { grid-template-columns: minmax(0, 1fr); }
-  .watch-controls { padding: 16px min(14px, 3vw) 14px; border-radius: 24px; } .watch-title h1 { font-size: 21px; } .watch-title p { flex-wrap: nowrap; overflow: hidden; }
+  .watch-controls { padding: 16px min(14px, 3vw) 14px; border-radius: 24px; } .watch-title h1 { font-size: 21px; } .watch-title p { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; white-space: nowrap; } .watch-title p > * { flex: none; }
   .seek-row { flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-bottom: 8px; font-size: 13.5px; } .seek-row > .gas-range { order: -1; flex: 1 0 100%; }
   .watch-control-row { gap: 4px; } .watch-transport { flex: 1; min-width: 0; justify-content: space-between; gap: 2px; }
   .watch-controls .icon-button { flex: 0 1 var(--touch); min-width: 34px; padding: 0; }

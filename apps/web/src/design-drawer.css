@@ -12,11 +12,11 @@
 .drawer-close { margin: -4px -6px 0 0; }
 .item-drawer .ds-tabs { flex: none; }
 .drawer-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
-.drawer-section { padding: 16px 22px 24px; display: grid; gap: 14px; align-content: start; animation: ds-fade-in var(--t) var(--ease-out); }
+.drawer-section { grid-template-columns: minmax(0, 1fr); padding: 16px 22px 24px; display: grid; gap: 14px; align-content: start; animation: ds-fade-in var(--t) var(--ease-out); }
 .drawer-section.classification { gap: 0; padding-top: 6px; }
 .drawer-field-block, .drawer-field-row { padding: 14px 0; border-bottom: 1px solid var(--line); }
 .drawer-field-row:last-child { border-bottom: 0; }
-.drawer-field-block { display: grid; gap: 10px; }
+.drawer-field-block, .miller-wrap { grid-template-columns: minmax(0, 1fr); } .drawer-field-block { display: grid; gap: 10px; }
 .drawer-field-row { display: grid; grid-template-columns: 158px minmax(0, 1fr); align-items: start; gap: 12px; }
 .drawer-label { display: flex; align-items: center; gap: 9px; min-height: 30px; font: 600 14px var(--font); color: var(--text); }
 .drawer-aside { display: flex; flex-wrap: wrap; gap: 5px; margin-left: auto; justify-content: flex-end; }

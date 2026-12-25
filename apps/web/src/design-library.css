@@ -90,7 +90,7 @@
   content-visibility: auto; contain-intrinsic-size: auto 66px;
 }
 .item-collection .collection-results > .collection-entry:has(.dropdown) { content-visibility: visible; z-index: 5; }
-.collection-results > .collection-entry:nth-child(n+5 of .collection-entry):nth-last-child(-n+5 of .collection-entry) .row-menu > .dropdown { top: auto; bottom: 42px; transform-origin: bottom right; }
+.row-menu > .dropdown { overflow-y: auto; } .row-menu > .dropdown.up { top: auto; bottom: 42px; transform-origin: bottom right; }
 .item-collection .collection-results > .collection-entry:has(.reason-details) { height: auto; min-height: 78px; grid-template-rows: minmax(78px, auto); contain-intrinsic-size: auto 78px; }
 .item-collection .collection-results > .collection-entry:hover { background: var(--glare); box-shadow: var(--edge), 0 6px 20px var(--shade); }
 .item-collection .collection-results > .collection-entry.current { background: var(--row-now); box-shadow: var(--edge), 0 0 0 1.5px color-mix(in oklab, var(--glacier) 60%, transparent); }
