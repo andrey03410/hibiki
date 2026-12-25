@@ -110,7 +110,7 @@ export interface CoverView {
   title: string;
   /** own: set by the owner; author: the record came by link; file: embedded in the audio; youtube; none. */
   source: "own" | "author" | "file" | "youtube" | "none";
-  /** The record whose picture a playlist without an own cover shows. */
+  /** The record whose picture a playlist without an own cover shows; `source` then describes that record. */
   fromItemId?: string;
   url?: string;
   note?: string;
@@ -170,20 +170,28 @@ async function ownedPicture({ library, access }: Viewer, ownerId: string, itemId
   return library.artwork.get(ownerId, itemId, canRunHeavy(access) ? "cover" : undefined).catch(missing);
 }
 
-/** The picture the site shows in rows: that of the first source with a thumbnail. */
+/** The own cover, then the first source that really has a picture: an audio file may have none beside a video. */
 async function itemCover(viewer: Viewer, item: ItemDto): Promise<Shown> {
-  const source = item.sources.find(candidate => candidate.thumbnail);
-  if (!source) return none;
-  if (item.coverUrl || source.thumbnail!.startsWith("/api/items/")) {
+  if (item.coverUrl) {
     const picture = await ownedPicture(viewer, viewer.ownerId, item.id);
-    return picture ? { source: item.coverUrl ? "own" : "file", picture } : none;
+    if (picture) return { source: "own", picture };
   }
-  if (source.thumbnail!.startsWith("/api/shared-items/")) {
-    const origin = await viewer.sharing.artworkOrigin(viewer.ownerId, { kind: "item", id: item.id }).catch(missing);
-    const picture = origin && await ownedPicture(viewer, origin.ownerId, origin.itemId);
-    return picture ? { source: "author", picture } : none;
+  const tried = new Set<string>();
+  for (const { thumbnail, externalId } of item.sources) {
+    // Several files of a record share one address.
+    const address = thumbnail?.split("?")[0];
+    if (!address || tried.has(address)) continue;
+    tried.add(address);
+    if (address.startsWith("/api/items/")) {
+      const picture = await ownedPicture(viewer, viewer.ownerId, item.id);
+      if (picture) return { source: "file", picture };
+    } else if (address.startsWith("/api/shared-items/")) {
+      const origin = await viewer.sharing.artworkOrigin(viewer.ownerId, { kind: "item", id: item.id }).catch(missing);
+      const picture = origin && await ownedPicture(viewer, origin.ownerId, origin.itemId);
+      if (picture) return { source: "author", picture };
+    } else if (externalId && /^[\w-]{11}$/.test(externalId)) return youtubePicture(externalId);
   }
-  return source.externalId && /^[\w-]{11}$/.test(source.externalId) ? youtubePicture(source.externalId) : none;
+  return none;
 }
 
 async function itemCards({ library, sharing, ownerId }: Viewer, ids: string[]) {
@@ -197,16 +205,22 @@ async function playlistCover(viewer: Viewer, playlist: { id: string; coverId: st
     const picture = await library.artwork.playlist(ownerId, playlist.id, canRunHeavy(access) ? "cover" : undefined).catch(missing);
     if (picture) return { source: "own", picture };
   }
-  // The catalogue tile first, then the first record with a picture, as the playlist page does.
   const ids = await library.db.$transaction(tx => library.playlistIds(tx, ownerId, playlist.id));
+  // The very picture of the catalogue tile. It can lag behind an edited playlist until the worker recounts it.
   const [url = ""] = JSON.parse(playlist.coverUrlsJson ?? "[]") as string[];
   const video = /^https:\/\/i\.ytimg\.com\/vi\/([\w-]{11})\//.exec(url)?.[1];
-  const tile = video
-    ? (await library.db.source.findFirst({ where: { ownerId, provider: "youtube", externalId: video }, select: { itemId: true } }))?.itemId
-    : /^\/api\/items\/([^/]+)\/artwork/.exec(url)?.[1];
-  // A tile can lag behind an edited playlist until the worker recounts it.
-  const candidates = new Set([...(tile && ids.includes(tile) ? [tile] : []), ...ids.slice(0, playlistWindow)]);
-  for (const item of await itemCards(viewer, [...candidates])) {
+  const local = /^\/api\/items\/([^/]+)\/artwork/.exec(url)?.[1];
+  const tile = video || local ? await library.db.item.findFirst({
+    where: { ownerId, ...(video ? { sources: { some: { provider: "youtube", externalId: video } } } : { id: decodeURIComponent(local!) }) },
+    select: { id: true, coverId: true },
+  }) : null;
+  if (tile && ids.includes(tile.id)) {
+    if (video && !tile.coverId) return { ...await youtubePicture(video), fromItemId: tile.id };
+    const picture = await ownedPicture(viewer, ownerId, tile.id);
+    if (picture) return { source: tile.coverId ? "own" : "file", picture, fromItemId: tile.id };
+  }
+  // Otherwise the first record with a picture, as the playlist page does.
+  for (const item of await itemCards(viewer, ids.slice(0, playlistWindow))) {
     const shown = await itemCover(viewer, item);
     // A silent YouTube still names the cover; trying other records would show a different one.
     if (shown.source !== "none") return { ...shown, fromItemId: item.id };

@@ -250,6 +250,25 @@ describe("own covers through MCP", () => {
     expect(own.images[0]!.bytes).not.toEqual(fresh.images[0]!.bytes);
   });
 
+  it("takes the video's picture when the audio file of the same record has none, exactly as the catalogue tile", async () => {
+    const jpeg = await picture("yellow", "480x360", "yt.jpg");
+    const asked = youtubePictures(() => new Response(new Uint8Array(jpeg)));
+    const first = await youtube(ctx.userId, "bbbbbbbbbbb"), second = await youtube(ctx.userId, "ccccccccccc");
+    await writeFile(join(ctx.root, "bare.wav"), wav(1));
+    await ctx.library.importLocal(ctx.userId, join(ctx.root, "bare.wav"), { itemId: first.id });
+    for (const ids of [[first.id], [second.id, first.id]])
+      expect((await view({ itemIds: ids })).covers.find(cover => cover.itemId === first.id)).toMatchObject({ source: "youtube" });
+    const list = await ctx.library.savePlaylist(ctx.userId, { title: "P", definition: { version: 1, sort: "source", rule: { type: "items", ids: [first.id, second.id] } } });
+    for (const ready of [false, true]) {
+      if (ready) while (await ctx.library.refreshDuePlaylistCounts());
+      asked.length = 0;
+      expect((await view({ playlistIds: [list.id] })).covers[0]).toMatchObject({ source: "youtube", fromItemId: first.id, image: 1 });
+      expect(asked).toEqual(["https://i.ytimg.com/vi/bbbbbbbbbbb/sddefault.jpg"]);
+    }
+    await change({ itemIds: [first.id] }, await picture("red"));
+    expect((await view({ playlistIds: [list.id] })).covers[0]).toMatchObject({ source: "own", fromItemId: first.id });
+  });
+
   it("keeps covers of others closed and shows the author's one only while the link works", async () => {
     const tagged = await song("tagged", await picture("green", "800x800"));
     const other = await connect(ctx.otherUserId);
@@ -259,6 +278,8 @@ describe("own covers through MCP", () => {
     expect((await view({ itemIds: [saved.id] }, other)).covers[0]).toMatchObject({ source: "author", image: 1 });
     await app.sharing.revoke(ctx.userId, link.id);
     expect(await view({ itemIds: [saved.id] }, other)).toMatchObject({ covers: [{ source: "none" }], images: [] });
+    await change({ itemIds: [saved.id] }, await picture("blue"), other);
+    expect((await view({ itemIds: [saved.id] }, other)).covers[0]).toMatchObject({ source: "own", image: 1 });
     await other.close();
   });
 

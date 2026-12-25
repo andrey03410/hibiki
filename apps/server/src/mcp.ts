@@ -470,7 +470,7 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
     itemIds: z.array(id).max(MAX_BATCH_ITEMS).default([]),
     playlistIds: z.array(id).max(MAX_BATCH_ITEMS).default([]),
   };
-  tool("cover_get", `Посмотреть текущую обложку своих записей и плейлистов, до ${COVER_VIEW_LIMIT} за вызов. Возвращает JSON covers и сами картинки: image — номер картинки в ответе по порядку. source: own — своя обложка, file — из аудиофайла, youtube — превью ролика, author — у записи по ссылке, none — картинки нет. У плейлиста без своей обложки fromItemId указывает запись, чью картинку он показывает.`,
+  tool("cover_get", `Посмотреть текущую обложку своих записей и плейлистов, до ${COVER_VIEW_LIMIT} за вызов. Возвращает JSON covers и сами картинки: image — номер картинки в ответе по порядку. source: own — своя обложка, file — из аудиофайла, youtube — превью ролика, author — у записи по ссылке, none — картинки нет. У плейлиста без своей обложки fromItemId указывает запись, чью картинку он показывает, и source относится к ней.`,
     coverTarget, async (target: CoverTarget) => {
       const images: Array<{ mime: string; bytes: Buffer }> = [];
       const covers = (await viewCovers({ library: s.library, sharing: s.sharing, ownerId, access }, target)).map(({ picture, ...cover }) => {

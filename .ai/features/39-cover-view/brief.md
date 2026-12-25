@@ -16,7 +16,7 @@
 
 ## Техника
 
-`viewCovers` в `covers.ts` берёт карточку через `hydrateLibraryItems` и читает картинку первого источника с `thumbnail`, как строка на сайте. Права проверяют прежние `ArtworkService.get` и `ShareService.artworkOrigin`. Запрос к YouTube идёт только на `i.ytimg.com` с проверенным ID, без перенаправлений, до 8 секунд и 1,5 МБ на размер. Инструмент возвращает `WithImages`: первым блоком JSON, затем картинки по порядку номеров `image`.
+`viewCovers` в `covers.ts` берёт карточку через `hydrateLibraryItems`, сначала смотрит свою обложку, затем первый источник, у которого картинка есть. Права проверяют прежние `ArtworkService.get` и `ShareService.artworkOrigin`. Запрос к YouTube идёт только на `i.ytimg.com` с проверенным ID, без перенаправлений, до 8 секунд и 1,5 МБ на размер. Инструмент возвращает `WithImages`: первым блоком JSON, затем картинки по порядку номеров `image`.
 
 ## План
 
