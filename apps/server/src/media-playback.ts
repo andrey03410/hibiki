@@ -2,10 +2,13 @@ import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { audioViewVersion, buildAudioView, readBytes, topLevelBoxes } from "./mp4-audio";
 import { flacViewVersion, inspectFlac } from "./flac-view";
+import { buildOggView, oggViewVersion } from "./ogg-view";
 import { invariant } from "./errors";
 
 export const hintsVersion = 1;
 export const readOnlyMediaFlags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+/** Formats whose light sound has its own version; other files use the MP4 one. */
+export const audioViewVersions: Record<string, number> = { "audio/flac": flacViewVersion, "audio/ogg": oggViewVersion };
 export interface PlaybackMetadata {
   audioStart: number;
   tailStart: number | null;
@@ -22,7 +25,8 @@ export async function inspectPlaybackMetadata(path: string, mime: string, expect
     invariant(info.isFile() && info.size > 0 && (expectedBytes === undefined || BigInt(info.size) === expectedBytes),
       404, "file_changed", "Файл отсутствует или изменился");
     const result: PlaybackMetadata = {
-      hintsVersion, audioStart: 0, tailStart: null, audioViewStart: null, audioViewBytes: null, audioViewVersion: mime === "audio/flac" ? flacViewVersion : audioViewVersion,
+      hintsVersion, audioStart: 0, tailStart: null, audioViewStart: null, audioViewBytes: null,
+      audioViewVersion: audioViewVersions[mime] ?? audioViewVersion,
     };
     if (mime === "audio/flac") {
       const layout = await inspectFlac(handle, info.size);
@@ -30,6 +34,13 @@ export async function inspectPlaybackMetadata(path: string, mime: string, expect
         result.audioStart = layout.start;
         result.audioViewStart = layout.headerBytes;
         result.audioViewBytes = layout.headerBytes + info.size - layout.start;
+      }
+    } else if (mime === "audio/ogg") {
+      const view = await buildOggView(handle, info.size);
+      if (view) {
+        result.audioStart = view.slices[0]!.source;
+        result.audioViewStart = view.header.length;
+        result.audioViewBytes = view.bytes;
       }
     } else if (mime === "audio/mpeg" && info.size >= 10) {
       const tag = await readBytes(handle, 0, 10);
@@ -69,8 +80,8 @@ interface StoredPlayback {
   audioViewVersion: number;
 }
 export function playbackFields(file: StoredPlayback, streamUrl: string) {
-  const flac = file.mime === "audio/flac";
-  const supported = flac ? file.audioViewVersion === flacViewVersion
+  const own = audioViewVersions[file.mime];
+  const supported = own ? file.audioViewVersion === own
     : file.audioViewVersion > 0 && file.audioViewVersion <= audioViewVersion;
   return {
     ...(file.hintsVersion === hintsVersion && file.audioStart !== null && {
@@ -78,7 +89,7 @@ export function playbackFields(file: StoredPlayback, streamUrl: string) {
     }),
     // The v1 AAC representation is byte-identical while the worker checks older files for Opus and FLAC.
     ...(supported && file.audioViewBytes && {
-      audioStreamUrl: streamUrl + "/audio", audioMime: flac ? "audio/flac" : "audio/mp4",
+      audioStreamUrl: streamUrl + "/audio", audioMime: own ? file.mime : "audio/mp4",
       audioBytes: Number(file.audioViewBytes), audioViewStart: Number(file.audioViewStart),
     }),
   };

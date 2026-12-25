@@ -13,8 +13,7 @@ import type { JobDto } from "@hibiki/contracts";
 import type { Db } from "./db.js";
 import { LibraryService, jobDto } from "./library.js";
 import { HttpError, invariant } from "./errors.js";
-import { hintsVersion, inspectPlaybackMetadata } from "./media-playback";
-import { flacViewVersion } from "./flac-view";
+import { audioViewVersions, hintsVersion, inspectPlaybackMetadata } from "./media-playback";
 import { audioViewVersion } from "./mp4-audio";
 import { hashFile, storagePath } from "./media.js";
 import { downloadReplacement, finishDownloadReplacement, selectedDownloadVideo, validateDownloadReplacement } from "./source-selection";
@@ -105,7 +104,7 @@ export class JobsService {
       const files = await this.db.mediaFile.findMany({
         where: { id: after ? { gt: after } : undefined,
           OR: [{ hintsVersion: { lt: hintsVersion } }, { audioViewVersion: { lt: audioViewVersion } },
-            { mime: "audio/flac", audioViewVersion: { lt: flacViewVersion } }] },
+            ...Object.entries(audioViewVersions).map(([mime, version]) => ({ mime, audioViewVersion: { lt: version } }))] },
         select: { id: true, ownerId: true, path: true, bytes: true, hash: true, mime: true,
           hintsVersion: true, audioViewVersion: true },
         orderBy: { id: "asc" }, take: 64,
