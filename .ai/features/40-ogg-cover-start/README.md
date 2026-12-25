@@ -2,10 +2,11 @@
 id: 40
 title: Быстрый старт Ogg с обложкой
 track: tech
-stage: review
+stage: merged
 branch: codex/40-ogg-cover-start
-pr:
+pr: https://github.com/andrey03410/hibiki/pull/62
 started: 2026-12-25
+merged: 2026-12-25
 ---
 
 # 40. Быстрый старт Ogg с обложкой
@@ -21,7 +22,7 @@ started: 2026-12-25
 - [x] Бриф — [brief.md](brief.md)
 - [x] Техника и план — [tech.md](tech.md)
 - [x] Реализация и QG — [verify.md](verify.md)
-- [ ] Влито
+- [x] Влито
 
 ## Хвосты
 
