@@ -17,9 +17,10 @@ export function artworkUrl(source: Props["source"], size: NonNullable<Props["siz
   if (/^\/api\/items\/[\w-]+\/artwork(?:\?v=[a-f0-9]{64})?$/.test(source.thumbnail))
     return `${source.thumbnail}${source.thumbnail.includes("?") ? "&" : "?"}size=${size}`;
   if (source.provider === "youtube" && /^[\w-]{11}$/.test(source.externalId ?? ""))
-    return `https://i.ytimg.com/vi/${source.externalId}/${size === "cover" ? "sddefault" : "default"}.jpg`;
+    return `https://i.ytimg.com/vi/${source.externalId}/${size === "cover" ? "sddefault" : "mqdefault"}.jpg`;
 }
 
+const youtubeBars = /^https:\/\/i\.ytimg\.com\/.*\/(?:sd|hq)default\.jpg$/;
 const youtubeSdCover = /^https:\/\/i\.ytimg\.com\/vi\/[\w-]{11}\/sddefault\.jpg$/;
 
 export function ArtworkImage({ urls, fallback = null }: { urls: (string | undefined)[]; fallback?: ReactNode }) {
@@ -34,7 +35,8 @@ export function ArtworkImage({ urls, fallback = null }: { urls: (string | undefi
   }, [url, observed]);
   if (!url) return fallback;
   const tryNext = () => setFailed(previous => [...previous, url]);
-  return <img key={url} ref={attach} src={observed ? undefined : url} alt="" loading="lazy" decoding="async" fetchPriority="low"
+  // YouTube serves wide videos inside a 4:3 picture with black bars; the enlarged one hides them behind the frame.
+  return <img key={url} ref={attach} className={youtubeBars.test(url) ? "letterboxed" : undefined} src={observed ? undefined : url} alt="" loading="lazy" decoding="async" fetchPriority="low"
     onError={event => {
       const image = event.currentTarget;
       if (image.hasAttribute("src") && image.complete && !image.naturalWidth) tryNext();

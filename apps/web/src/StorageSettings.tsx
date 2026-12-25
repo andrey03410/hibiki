@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { HardDrive } from "lucide-react";
 import { api } from "./api";
+import { GasMix } from "./design/primitives";
 import { Button, ErrorMessage, Modal, useData } from "./WorkspaceUi";
 import "./storage-settings.css";
 
@@ -33,6 +34,13 @@ function formatBytes(bytes: number) {
   }
   return `${bytes.toLocaleString("ru-RU", { maximumFractionDigits: 2 })} ${units[unit]}`;
 }
+
+const storageParts = [
+  ["mediaBytes", "Медиафайлы", "var(--gas)"],
+  ["importBytes", "Архивы импортов", "var(--gas-3)"],
+  ["exportBytes", "Архивы экспортов", "var(--gas-2)"],
+  ["otherBytes", "Прочие файлы", "var(--gas-4)"],
+] as const;
 
 export function StorageSettings() {
   const { refresh } = useData();
@@ -95,12 +103,14 @@ export function StorageSettings() {
       {!usage && !loadError && !cleaning && <p className="small muted" role="status">Загружаем данные хранилища…</p>}
       {usage && permanent !== undefined && (
         <>
+          <div className="storage-total"><strong>{formatBytes(permanent)}</strong><span>занято{usage.limitBytes !== null && ` из ${formatBytes(usage.limitBytes)}`}</span></div>
+          <GasMix className="big" parts={[
+            ...storageParts.map(([key, , color]) => ({ share: usage[key], color })),
+            { share: usage.limitBytes === null ? 0 : Math.max(0, usage.limitBytes - permanent - usage.temporaryBytes) },
+          ]} />
           <dl className="storage-usage">
             <div className="storage-usage-total"><dt>Постоянно занято</dt><dd>{formatBytes(permanent)}</dd></div>
-            <div><dt>Медиафайлы</dt><dd>{formatBytes(usage.mediaBytes)}</dd></div>
-            <div><dt>Архивы импортов</dt><dd>{formatBytes(usage.importBytes)}</dd></div>
-            <div><dt>Архивы экспортов</dt><dd>{formatBytes(usage.exportBytes)}</dd></div>
-            <div><dt>Прочие файлы</dt><dd>{formatBytes(usage.otherBytes)}</dd></div>
+            {storageParts.map(([key, title, color]) => <div key={key}><dt><i style={{ background: color }} />{title}</dt><dd>{formatBytes(usage[key])}</dd></div>)}
             <div className="storage-usage-total"><dt>Временно зарезервировано</dt><dd>{formatBytes(usage.temporaryBytes)}</dd></div>
             <div><dt>Общее хранилище всех сервисов</dt><dd>{usage.sharedPoolBytes === null ? "Без лимита" : formatBytes(usage.sharedPoolBytes)}</dd></div>
             {usage.otherSitesBytes > 0 && (

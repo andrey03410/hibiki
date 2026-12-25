@@ -10,9 +10,9 @@ describe("tagColor", () => {
     expect(tagColor({ name: "Rock", color: "#FF0000", group: "genre" })).toBe("#ff0000");
   });
   it("gives moods their own stable hue", () => {
-    expect(tagColor({ name: "Эпичная", color: DEFAULT_TAG_COLOR, group: "mood" })).toBe("#ff9a62");
+    expect(tagColor({ name: "Эпичная", color: DEFAULT_TAG_COLOR, group: "mood" })).toBe("var(--mood-epic)");
     const unknown = tagColor({ name: "Странная", color: DEFAULT_TAG_COLOR, group: "mood" });
-    expect(unknown).toMatch(/^#[0-9a-f]{6}$/);
+    expect(unknown).toMatch(/^var\(--mood-[a-z]+\)$/);
     expect(tagColor({ name: "Странная", color: DEFAULT_TAG_COLOR, group: "mood" })).toBe(unknown);
   });
 });

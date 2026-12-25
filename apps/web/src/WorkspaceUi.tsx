@@ -1,5 +1,5 @@
 import React, {createContext, useContext, useEffect, useRef, type ReactNode} from "react";
-import {ChevronRight, CircleAlert, LoaderCircle, Music2, X} from "lucide-react";
+import {CircleAlert, LoaderCircle, Music2, X} from "lucide-react";
 import type {LibraryCardOverviewDto, LibraryDto} from "@hibiki/contracts";
 
 /** Optional toast button, e.g. «Отменить» after an autosave. */
@@ -109,15 +109,3 @@ export function EmptyState({
   );
 }
 
-export function PageTop({ label, children }: { label: string; children?: ReactNode }) {
-  return (
-    <div className="page-top">
-      <div className="breadcrumb">
-        <span>Ваше пространство</span>
-        <ChevronRight size={13} />
-        <span>{label}</span>
-      </div>
-      {children}
-    </div>
-  );
-}

@@ -46,12 +46,12 @@ export function KanameSettings({ userId, adminPage = false }: { userId: string; 
     {admin && <details open={adminPage || undefined}><summary>Управление Hibiki</summary>
       <h3>Пользователи площадки</h3>
       {admin.users.map(u => <p key={u.id}><strong>{u.login}</strong> · {u._count.items} записей · {u.suspended ? "Доступ приостановлен" : "Активен"}{" "}
-        {u.id !== userId && <button disabled={busy} onClick={() => moderate("/kaname/admin/users/" + u.id, "PATCH", { suspended: !u.suspended })}>
+        {u.id !== userId && <button type="button" className="button compact" disabled={busy} onClick={() => moderate("/kaname/admin/users/" + u.id, "PATCH", { suspended: !u.suspended })}>
           {u.suspended ? "Восстановить доступ" : "Приостановить доступ"}</button>}</p>)}
       <h3>Последние задания</h3>
       {!admin.jobs.length && <p>Заданий пока нет.</p>}
       {admin.jobs.map(j => <p key={j.id}>{j.owner.login} · {j.kind} · {j.state}{" "}
-        {["running", "queued"].includes(j.state) && <button disabled={busy} onClick={() => moderate("/kaname/admin/jobs/" + j.id + "/cancel", "POST")}>Отменить задание</button>}</p>)}
+        {["running", "queued"].includes(j.state) && <button type="button" className="button compact" disabled={busy} onClick={() => moderate("/kaname/admin/jobs/" + j.id + "/cancel", "POST")}>Отменить задание</button>}</p>)}
     </details>}
   </section>;
 }

@@ -22,7 +22,7 @@ import {
   Repeat,
   Repeat1,
   ListMusic,
-  AudioLines,
+  Headphones, Keyboard,
   Video,
   Minimize2,
   X,
@@ -39,8 +39,8 @@ import type { ItemDto, PlaybackMode, PlaylistDto, SourceDto } from "@hibiki/cont
 import { api, formatDuration, mediaWord } from "./api.ts";
 import { ItemArtwork, artworkUrl } from "./ItemArtwork.tsx";
 import { sessionMetadata, sessionPosition } from "./media-session.ts";
-import { ambientColor, applyAmbient } from "./design/ambient";
-import { TagChip } from "./design/primitives";
+import { morph } from "./design/morph";
+import { Popover, TagChip, usePopover } from "./design/primitives";
 import { fetchItems } from "./library-pages";
 import { completeLibraryOrder, LibraryQueueLoad, QueueCatalog, QueueIntents } from "./queue-catalog";
 import { CompactPlaybackQueue, QueueRows, playbackBuffer, PlaybackSeekBar, PlaybackVolume, type BufferedRanges } from "./PlaybackControls";
@@ -141,6 +141,11 @@ export function usePlaylistShuffleState(playlistId: string | null) {
   const store = useContext(CardsContext)!;
   return useSyncExternalStore(store.subscribe, () => store.playlistShuffle(playlistId));
 }
+/** "playing" or "paused" while the queue comes from this playlist, otherwise an empty string. */
+export function usePlaylistPlayback(playlistId: string) {
+  const store = useContext(CardsContext)!;
+  return useSyncExternalStore(store.subscribe, () => store.playlistPlayback(playlistId));
+}
 export function usePlayerCurrentId() {
   const store = useContext(CardsContext)!;
   return useSyncExternalStore(store.subscribe, store.currentId);
@@ -185,6 +190,17 @@ function loadYoutube() {
 }
 function youtubeVideoId(source: SourceDto) {
   return source.externalId || (source.url && (new URL(source.url).searchParams.get("v") || source.url.split("/").pop()));
+}
+const playerKeys = [["K", "пауза"], ["← →", "5 секунд"], ["J L", "10 секунд"], ["0–9", "позиция"], ["↑ ↓", "громкость"], ["F", "полный экран"]];
+function PlayerKeys() {
+  const keys = usePopover("end");
+  return <>
+    <button ref={element => { keys.anchorRef.current = element; }} type="button" className="icon-button" aria-label="Клавиши плеера" title="Клавиши плеера"
+      aria-haspopup="dialog" aria-expanded={keys.open} onClick={keys.toggle}><Keyboard size={19} /></button>
+    <Popover control={keys} className="watch-keys" label="Клавиши плеера">
+      {playerKeys.map(([key, action]) => <p key={key}><span>{action}</span><kbd className="ds-kbd">{key}</kbd></p>)}
+    </Popover>
+  </>;
 }
 function applyYoutubeVolume(player: any, volume: number) {
   player.setVolume(volume * 100);
@@ -461,12 +477,6 @@ export function PlayerProvider({
       ? { sourceId: previousSource.sourceId, preferredSourceId: previousSource.preferredSourceId }
       : undefined, rejected);
   const source = transport?.source;
-  const ambientUrl = current ? artworkUrl(current.sources.find(candidate => candidate.thumbnail), "thumb") : undefined;
-  useEffect(() => {
-    let live = true;
-    void ambientColor(ambientUrl).then(color => { if (live) applyAmbient(color); });
-    return () => { live = false; };
-  }, [ambientUrl]);
   const presentationKind = transport?.kind;
   const videoSource = transport?.video;
   const isYoutube = source?.provider === "youtube";
@@ -1965,21 +1975,16 @@ export function PlayerProvider({
     <section className={`watch-player ${current ? "" : "is-empty"}`} aria-label="Плеер" data-restoring={!current && settings.queue.length > 0 ? "" : undefined}>
       {queueRetryNotice}
       {!current ? (
-        <div className="watch-welcome">
-          <span className="watch-welcome-icon"><AudioLines size={25} /></span>
-          <div>
-            <h1>Плеер</h1>
-            <p>Включите запись в медиатеке или откройте плейлист.</p>
-            <Link className="text-button" to="/">Перейти в медиатеку</Link>
-          </div>
+        <div className="watch-welcome empty-state">
+          <span className="empty-icon"><Headphones size={28} /></span>
+          <h1>Пока ничего не играет</h1>
+          <p>Включите запись в медиатеке или откройте плейлист.</p>
+          <Link className="button primary" to="/">Перейти в медиатеку</Link>
         </div>
       ) : (
         <>
-          <header className="watch-heading">
-            <button type="button" className="icon-button m-player-close" aria-label="Свернуть плеер"
-              onClick={() => (window.history.state?.idx ?? 0) > 0 ? navigate(-1) : navigate("/")}><ChevronDown size={24} /></button>
-            <h1>Плеер</h1>
-          </header>
+          <button type="button" className="icon-button m-player-close" aria-label="Свернуть плеер"
+            onClick={() => morph(() => (window.history.state?.idx ?? 0) > 0 ? navigate(-1) : navigate("/"), () => !!document.querySelector(".mini-player-art"))}><ChevronDown size={24} /></button>
           <div className="watch-layout">
             <div className="watch-main">
               <div
@@ -1993,6 +1998,8 @@ export function PlayerProvider({
                   if (last?.x !== event.clientX || last.y !== event.clientY) controlsIdleTimer.current?.activity();
                 }}
               >
+                <div className="watch-show">
+                {!watchVideo && <><span className="stage-ring" aria-hidden="true" /><span className="stage-ring" aria-hidden="true" /></>}
                 <div className="watch-media">
                   {!sceneAllowed ? (
                     <div className="clip-status" role="status">{sceneDenied ? <>
@@ -2092,16 +2099,11 @@ export function PlayerProvider({
                         follow={native} engine={pictureYoutube} onError={failPicture} />
                     </div>
                   ) : companion?.streamUrl ? null : (
-                    <div className={`audio-scene art-${current.title.length % 6}`}
+                    <div className="audio-scene"
                       onClick={event => videoClick.click(event.detail, toggle, () => { void toggleFullscreen(); })}>
-                      {showArtwork && <img className="audio-backdrop" src={artwork} alt="" onError={() => setFailedArtwork(artwork)} />}
                       <div className={`audio-cover art-${current.title.length % 6}`}>
                         {showArtwork ? <img src={artwork} alt={`Обложка: ${current.title}`} onError={() => setFailedArtwork(artwork)} /> : (
-                          <div className="audio-cover-fallback" aria-label="Обложка отсутствует">
-                            <span className="audio-cover-orbit" /><span className="audio-cover-orbit second" />
-                            <span className="audio-cover-mark" aria-hidden="true">響</span>
-                            <span className="audio-cover-brand"><AudioLines size={16} /> HIBIKI</span>
-                          </div>
+                          <span className="audio-cover-mark" role="img" aria-label="Обложка отсутствует">響</span>
                         )}
                       </div>
                       {!source && <span className="audio-scene-label">Источник недоступен</span>}
@@ -2119,13 +2121,18 @@ export function PlayerProvider({
                       onClick={picture.pending ? undefined : event => videoClick.click(event.detail, toggle, () => { void toggleFullscreen(); })} />
                   ))}
                 </div>
+                </div>
                 {loadingLabel && <div className="playback-loading" role="status">{loadingLabel}</div>}
                 <div className="watch-controls">
-                  <div className="watch-fullscreen-title">{current.title}</div>
+                  <div className="watch-title">
+                    <h1>{current.title}</h1>
+                    <p><span>{watchClip ? "Клип" : audioFallback ? "Доступен только звук" : watchVideo ? "Видео" : "Аудио"}</span><span>{sourceLabel}</span>
+                      {current.tags.filter(tag => !tag.archived).slice(0, 4).map((tag) => <TagChip key={tag.id} tag={tag} />)}</p>
+                  </div>
                   <div className="seek-row">
-                    <span>{formatDuration(settings.position)}</span>
+                    <time>{formatDuration(settings.position)}</time>
                     <PlaybackSeekBar key={sourceKey} {...seekBar} />
-                    <span>{formatDuration(total)}</span>
+                    <time>{formatDuration(total)}</time>
                   </div>
                   <div className="watch-control-row">
                     <div className="watch-transport">
@@ -2146,6 +2153,7 @@ export function PlayerProvider({
                     <div className="watch-tools">
                       <PlaybackVolume volume={settings.volume} onMute={toggleMute} onVolume={setVolume} />
                       <span className="watch-control-divider" />
+                      <PlayerKeys />
                       <button className="icon-button fullscreen-button" aria-label={fullscreen ? "Выйти из полноэкранного режима" : "Полный экран"} title="Полный экран (F)" onClick={() => void toggleFullscreen()}>{fullscreen ? <Minimize2 size={19} /> : <Maximize2 size={19} />}</button>
                     </div>
                   </div>
@@ -2157,14 +2165,9 @@ export function PlayerProvider({
                   )}
                 </div>
               </div>
-              <div className="watch-metadata">
-                <span className="watch-kind-icon">{watchVideo ? <Video size={20} /> : <Music2 size={20} />}</span>
-                <div><h2>{current.title}</h2><p>{watchClip ? "Клип" : audioFallback ? "Доступен только звук" : watchVideo ? "Видео" : "Аудио"}<span>·</span>{sourceLabel}{current.tags.filter(tag => !tag.archived).slice(0, 3).map((tag) => <TagChip key={tag.id} tag={tag} />)}</p></div>
-              </div>
-              <p className="watch-shortcuts"><kbd>K</kbd> пауза <span>·</span> <kbd>← →</kbd> 5 с <span>·</span> <kbd>J L</kbd> 10 с <span>·</span> <kbd>0–9</kbd> позиция <span>·</span> <kbd>↑ ↓</kbd> громкость <span>·</span> <kbd>F</kbd> полный экран</p>
             </div>
             <aside className="watch-queue" aria-label="Очередь воспроизведения">
-              <div className="watch-queue-heading"><div><ListMusic size={18} /><h2>Очередь</h2></div><span>{!queueEditable && "Загружено: "}{settings.queue.length} {mediaWord(settings.queue.length)}</span></div>
+              <div className="watch-queue-heading"><h2>Очередь</h2><span>{!queueEditable && "Загружено: "}{settings.queue.length} {mediaWord(settings.queue.length)}</span></div>
               <div className="watch-queue-list">
                 {settings.queueIndex > 0 && (
                   <details className="queue-past">
@@ -2185,8 +2188,8 @@ export function PlayerProvider({
                 </div>
               )}
               <div className="watch-queue-footer">
-                {!sharedQueue && <button className="text-button" disabled={!queueEditable} onClick={() => { setCreatedPlaylist(undefined); setShowSavePlaylist(true); }}>Сохранить как плейлист</button>}
-                <button className="text-button" onClick={clearQueue}>Очистить</button>
+                {!sharedQueue && <button className="button compact" disabled={!queueEditable} onClick={() => { setCreatedPlaylist(undefined); setShowSavePlaylist(true); }}>Сохранить как плейлист</button>}
+                <button className="button compact quiet" onClick={clearQueue}>Очистить</button>
               </div>
               {createdPlaylist && (
                 <div className="queue-notice">
@@ -2227,7 +2230,11 @@ export function PlayerProvider({
       )}
       {current && (
         <section className="mini-player-body" aria-label="Управление воспроизведением">
-          <Link className="mini-player-track" to="/player" aria-label={`Открыть плеер: ${current.title}`}>
+          <Link className="mini-player-track" to="/player" onClick={event => {
+            if (event.metaKey || event.ctrlKey || event.shiftKey || event.button) return;
+            event.preventDefault();
+            morph(() => navigate("/player"), () => !!document.querySelector(".watch-media"));
+          }} aria-label={`Открыть плеер: ${current.title}`}>
             <span className={`mini-player-art art-${current.title.length % 6}`}>
               <ItemArtwork source={source?.thumbnail ? source : current.sources.find(candidate => candidate.thumbnail)}
                 kind={presentationKind ?? current.kind} />
@@ -2243,14 +2250,14 @@ export function PlayerProvider({
           <div className="mini-player-center">
           <div className="mini-player-transport">
             <button className="icon-button" aria-label="Предыдущая запись" onClick={() => live.current.position > 3 ? seek(0) : next(-1)}>
-              <SkipBack size={17} fill="currentColor" />
+              <SkipBack size={19} fill="currentColor" />
             </button>
             <button type="button" className="mini-player-play" aria-label={playing ? "Приостановить" : "Воспроизвести"}
               disabled={waitingForVideo} aria-describedby={waitingForVideo ? "mini-playback-status" : undefined} onClick={toggle}>
-              {playing ? <Pause size={17} fill="currentColor" /> : <Play size={17} fill="currentColor" />}
+              {playing ? <Pause size={19} fill="currentColor" /> : <Play size={19} fill="currentColor" />}
             </button>
             <button className="icon-button" aria-label="Следующая запись" onClick={() => next()}>
-              <SkipForward size={17} fill="currentColor" />
+              <SkipForward size={19} fill="currentColor" />
             </button>
           </div>
           <div className="mini-player-scrub">

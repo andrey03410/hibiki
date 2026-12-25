@@ -1,4 +1,4 @@
-import {Button, DataContext, EmptyState, EMPTY, ErrorMessage, Modal, PageTop, useData, type ToastAction} from "./WorkspaceUi";
+import {Button, DataContext, EmptyState, EMPTY, ErrorMessage, Modal, useData, type ToastAction} from "./WorkspaceUi";
 import React, {
   useEffect,
   useLayoutEffect,
@@ -9,6 +9,7 @@ import React, {
   type ReactNode,
 } from "react";
 import { createRoot } from "react-dom/client";
+import { createPortal } from "react-dom";
 import {
   BrowserRouter,
   NavLink,
@@ -21,7 +22,6 @@ import {
   useSearchParams,
 } from "react-router";
 import {
-  AudioLines,
   Headphones,
   Library,
   ListMusic,
@@ -80,7 +80,10 @@ import { useMobileLayout } from "./design/viewport";
 import { installSheets, leaveSheets } from "./design/sheet";
 import { fromNestedLayer, useLongPress } from "./design/long-press";
 import { qualityRows, qualityTitle } from "./quality";
-import { useCoverTint } from "./design/ambient";
+import { applyTheme } from "./design/theme";
+import { Page, Scene } from "./design/scene";
+import { Logo } from "./design/Logo";
+import { SidePanel, useSideRail } from "./SidePanel";
 import { PlaylistCard, PlaylistCover } from "./PlaylistCard";
 import { PlaylistShuffleButton, ScopedPlaylistPage, usePlaylistLibrary } from "./PlaylistLibrary";
 import { shuffledStart, usePlaylistShuffle } from "./playlist-shuffle";
@@ -114,11 +117,13 @@ import { preferenceEvent, type HistoryPreference } from "./listening-client.ts";
 import "./styles.css";
 import "./library-view.css";
 import "./taxonomy.css";
+import "./themes/yuki.css";
 import "./design.css";
 import "./design-shell.css";
 import "./design-library.css";
 import "./design-drawer.css";
 import "./design-pages.css";
+import "./design-player.css";
 import "./design-mobile.css";
 
 const ImportModal = lazyView(() => import("./ImportModal"));
@@ -172,42 +177,16 @@ function Auth({
     }
   }
   return (
-    <main className="auth-screen">
-      <section className="auth-art">
-        <Link className="brand" to="/">
-          <span className="brand-icon">
-            <AudioLines size={25} />
-          </span>
-          <span>
-            hibiki<span className="brand-kanji">響</span>
-          </span>
-        </Link>
-        <div className="auth-art-center">
-          <span className="auth-kanji">響</span>
-          <span className="eyebrow">ВАШЕ ПРОСТРАНСТВО ЗВУКА</span>
-          <h1>
-            То, что хочется
-            <br />
-            слышать снова.
-          </h1>
-          <p>
-            Музыка, видео и ваши собственные связи между ними.
-            <br />
-            Одна библиотека. Ваш ритм.
-          </p>
-        </div>
-        <span className="auth-foot">Собрано вами. Звучит по-вашему.</span>
-      </section>
-      <section className="auth-form">
-        <div className="auth-form-inner">
-          <span className="eyebrow">ДОБРО ПОЖАЛОВАТЬ В HIBIKI</span>
-          <h2>{register ? "Место для вашей музыки" : "С возвращением"}</h2>
+    <main className="solo">
+      <section className="solo-box">
+          <Link className="brand" to="/" aria-label="hibiki"><Logo size={44} /><span>hibiki</span></Link>
+          <h1>{register ? "Место для вашей музыки" : "С возвращением"}</h1>
           <p className="muted">
             {register
-              ? "Создайте личную медиатеку на этом устройстве."
+              ? "Создайте личную медиатеку: музыка, видео и ваши подборки в одном месте."
               : "Войдите, чтобы продолжить с того же места."}
           </p>
-          {kaname ? <a className="primary" href={kanameLoginHref(location.pathname)}>Войти через Kaname <ArrowUpRight size={17} /></a> : <form onSubmit={submit}>
+          {kaname ? <a className="button primary full" href={kanameLoginHref(location.pathname)}>Войти через Kaname <ArrowUpRight size={17} /></a> : <form onSubmit={submit}>
             <label>
               Логин
               <input
@@ -241,7 +220,7 @@ function Auth({
               <ArrowUpRight size={17} />
             </Button>
           </form>}
-          {!kaname && registrationEnabled && <p className="auth-switch">
+          {!kaname && registrationEnabled && <p className="solo-switch">
             {register ? "Уже есть аккаунт?" : "Первый раз здесь?"}{" "}
             <button
               onClick={() => {
@@ -252,15 +231,7 @@ function Auth({
               {register ? "Войти" : "Создать аккаунт"}
             </button>
           </p>}
-          <div className="auth-privacy">
-            <HardDrive size={16} />
-            <span>
-              Личная библиотека в вашей локальной установке.
-              <br />
-              Файлы и настройки остаются у вас.
-            </span>
-          </div>
-        </div>
+          <p className="solo-note"><HardDrive size={16} aria-hidden="true" />Файлы и настройки остаются у вас, на вашем сервере.</p>
       </section>
     </main>
   );
@@ -295,16 +266,12 @@ function App() {
   }, []);
   if (loading)
     return (
-      <div className="boot">
-        <AudioLines size={40} />
-        <span>hibiki</span>
-        <LoaderCircle className="spin" size={22} />
-      </div>
+      <div className="boot" role="status" aria-label="Загружаем Hibiki"><Logo size={56} /><LoaderCircle className="spin" size={22} /></div>
     );
   if (loadError)
     return (
       <div className="boot">
-        <AudioLines size={40} />
+        <Logo size={56} />
         <h2>Не удалось подключиться к Hibiki</h2>
         <p>{loadError}</p>
         <Button onClick={check}>Попробовать снова</Button>
@@ -346,11 +313,7 @@ function Workspace({
   const request = useRef(0);
   const overviewToken = useRef("");
   const location = useLocation();
-  const playlistNav = useRef<HTMLElement>(null);
-  // The sidebar list scrolls: keep the open playlist in view.
-  useEffect(() => {
-    playlistNav.current?.querySelector<HTMLElement>("a.active")?.scrollIntoView({ block: "nearest" });
-  }, [location.pathname, overview.playlists.length]);
+  const side = useSideRail();
   const notes = useNotesController();
   const librarySearch = useLibrarySearch(user.id);
   const playlistLibrary = usePlaylistLibrary();
@@ -457,7 +420,7 @@ function Workspace({
   if (!ready)
     return (
       <div className="boot">
-        <AudioLines size={38} />
+        <Logo size={56} />
         {error ? (
           <>
             <ErrorMessage error={error} />
@@ -501,68 +464,9 @@ function Workspace({
         }
       >
         {(watchPlayer, miniPlayer) => <>
-        <div className="app-shell">
-          <aside className="sidebar ds-side">
-            <Link className="brand" to="/" aria-label="hibiki — медиатека">
-              <span className="brand-icon"><AudioLines size={19} /></span>
-              <span className="brand-name">hibiki</span>
-              <span className="brand-kanji" aria-hidden>響</span>
-            </Link>
-            <nav className="main-nav" aria-label="Разделы">
-              <NavLink to="/" end title="Медиатека">
-                <Library size={18} />
-                <span className="nav-text">Медиатека</span>
-                <span className="nav-count num">{overview.total.toLocaleString("ru")}</span>
-              </NavLink>
-              <NavLink to="/playlists" title="Плейлисты">
-                <ListMusic size={18} />
-                <span className="nav-text">Плейлисты</span>
-                <span className="nav-count num">{overview.playlists.length || ""}</span>
-              </NavLink>
-              <NavLink to="/tags" title="Теги">
-                <Tags size={18} />
-                <span className="nav-text">Теги</span>
-                <span className="nav-count num">{overview.tags.filter(tag => !tag.archived).length.toLocaleString("ru")}</span>
-              </NavLink>
-              <NavLink to="/jobs" title="Задания">
-                <Download size={18} />
-                <span className="nav-text">Задания</span>
-                {activeJobs > 0 && <span className="job-count">{activeJobs}</span>}
-              </NavLink>
-            </nav>
-            <div className="sidebar-section">
-              <span className="sidebar-label">Плейлисты</span>
-              <button className="icon-button" aria-label="Создать плейлист" title="Создать плейлист" onClick={() => setCreateOpen(true)}>
-                <Plus size={15} />
-              </button>
-            </div>
-            <nav ref={playlistNav} className="playlist-nav" aria-label="Плейлисты">
-              {overview.playlists.map((p) => (
-                <NavLink key={p.id} to={`/playlists/${p.id}`} title={p.title}>
-                  <span className="playlist-thumb">
-                    <ArtworkImage urls={p.coverUrls ?? []} fallback={<GenerativeCover seed={p.title} />} />
-                  </span>
-                  <span className="truncate">{p.title}</span>
-                  {!p.manual && <Sparkles size={12} aria-label="Умный плейлист" />}
-                </NavLink>
-              ))}
-              {!overview.playlists.length && <p className="sidebar-hint">Здесь будут подборки, собранные вами.</p>}
-            </nav>
-            <div className="sidebar-bottom">
-              <span className="avatar" aria-hidden>{user.login.slice(0, 1).toUpperCase()}</span>
-              <div className="user-name">
-                <strong className="truncate">{user.login}</strong>
-                <small>Личный аккаунт</small>
-              </div>
-              <YoutubeSyncNotifications reload={refresh} />
-              <NavLink className="icon-button settings-link" to="/settings" aria-label="Настройки" title="Настройки">
-                <Settings2 size={17} />
-              </NavLink>
-              <button className="icon-button" aria-label="Выйти" title="Выйти" onClick={() => logout().catch((e) => notify(e.message, true))}>
-                <LogOut size={16} />
-              </button>
-            </div>
-          </aside>
+        <div className={`app-shell ${side.rail ? "rail" : ""}`}>
+          <SidePanel user={user} activeJobs={activeJobs} refresh={refresh} playlistLibrary={playlistLibrary} side={side}
+            createPlaylist={() => setCreateOpen(true)} logout={() => logout().catch((e) => notify(e.message, true))} />
           <main className="main-content">
             <div id="browse-content" className="browse-content">
             {error && <p className="notes-error" role="status">{error}</p>}
@@ -579,7 +483,7 @@ function Workspace({
               />
               <Route path="/playlists/:id" element={<PlaylistRoute onBrowseTag={browseTag} />} />
               <Route path="/tags" element={<TagsPage key={location.key} userId={user.id} visits={tagVisits.current} onBrowse={browseTag} />} />
-              {kaname && <Route path="/admin" element={<KanameSettings userId={user.id} adminPage />} />}
+              {kaname && <Route path="/admin" element={<Page head={<header className="page-head"><div><h1>Управление Hibiki</h1></div></header>}><KanameSettings userId={user.id} adminPage /></Page>} />}
               <Route path="/jobs" element={<JobsPage />} />
               <Route path="/share-links" element={<ShareManager />} />
               <Route path="/share/:token" element={<SharedMediaPage refreshLibrary={refresh} />} />
@@ -588,7 +492,7 @@ function Workspace({
               <Route
                 path="*"
                 element={
-                  <EmptyState
+                  <Page><EmptyState
                     title="Страница не найдена"
                     text="Загляните в медиатеку — ваши записи ждут вас."
                     action={
@@ -596,7 +500,7 @@ function Workspace({
                         В медиатеку
                       </Link>
                     }
-                  />
+                  /></Page>
                 }
               />
             </Routes>
@@ -803,32 +707,30 @@ const LibraryPage = React.memo(function LibraryPage({ userId, search }: { userId
   const lastAudioCounts = useRef(audioCounts);
   if (audioCounts) lastAudioCounts.current = audioCounts;
   const searchProps = {search: filters, onChange: setFilters, catalog, counts, audioCounts: audioCounts ?? lastAudioCounts.current ?? overview.audioCounts, libraryAudioCounts: overview.audioCounts};
-  const missing = overview.tags.length ? undefined : null;
   return (
-    <div className="library-page">
-      <header className="lib-head">
+    <Page className="library-page" head={<header className="lib-head">
         <div className="lib-head-text">
           <h1>Медиатека</h1>
-          <p className="lib-head-sub">{records(overview.total)} · {catalog.active.length.toLocaleString("ru")} тегов{missing}</p>
+          <p className="lib-head-sub">{records(overview.total)}, {catalog.active.length.toLocaleString("ru")} {tagWord(catalog.active.length)}</p>
         </div>
+        <LibrarySearchBox {...searchProps} />
         <Button className="primary" onClick={openImport} aria-label="Добавить медиа" title="Добавить медиа">
-          <Plus size={17} />
+          <Plus size={18} />
           <span>Добавить</span>
         </Button>
-      </header>
-      <LibrarySearchBox {...searchProps} />
-      <SourceTabs {...searchProps} total={total} view={view} onViewChange={changeView} />
+      </header>}>
+      <SourceTabs {...searchProps} libraryCounts={overview.tagCounts} libraryTotal={overview.total} total={total} view={view} onViewChange={changeView} />
       <SourceTrail {...searchProps} />
       <FacetBar {...searchProps} />
       <ActiveFilters search={filters} onChange={setFilters} catalog={catalog} archivedTagNames={overview.archivedTagNames} />
-      <section className="library-section" aria-label="Записи">
+      <section className={`library-section ${selected.length ? "selecting" : ""}`} aria-label="Записи">
         <NotesLoadError />
         {view === "browse" ? (
           <BrowseGrid {...searchProps} onShowList={() => changeView("list")} />
         ) : <>
         <ResultsBar search={filters} onChange={setFilters} total={total} loading={loading}
           selectAll={total > 0 ? selectAll : undefined} onPlay={() => void play()} />
-        {selected.length > 0 && (
+        {selected.length > 0 && createPortal(
           <div className="selection-toolbar">
             <strong>Выбрано: {selected.length}</strong>
             <BulkTagger ids={selected} catalog={catalog} onDone={() => {}} />
@@ -839,8 +741,7 @@ const LibraryPage = React.memo(function LibraryPage({ userId, search }: { userId
             <button className="text-button" onClick={() => setSelected([])}>
               Снять выбор
             </button>
-          </div>
-        )}
+          </div>, document.querySelector(".app-shell") ?? document.body)}
         <FavoriteChangeContext.Provider value={(id, value) => pages.favoriteChanged(id, value, filters.favoriteOnly)}>
         <ItemTable
           items={items}
@@ -885,9 +786,13 @@ const LibraryPage = React.memo(function LibraryPage({ userId, search }: { userId
       {shareSelection && <React.Suspense fallback={null}>
         <ShareExportModal selection={{ itemIds: shareSelection }} title="Выбранные записи" close={() => setShareSelection(undefined)} />
       </React.Suspense>}
-    </div>
+    </Page>
   );
 });
+function tagWord(n: number) {
+  const last = n % 10, tens = n % 100;
+  return last === 1 && tens !== 11 ? "тег" : last >= 2 && last <= 4 && (tens < 12 || tens > 14) ? "тега" : "тегов";
+}
 function LibrarySkeleton({ view }: { view: LibraryView }) {
   return <div className={`lib-skeleton ${view === "cards" ? "cards" : ""}`} role="status" aria-label="Загружаем записи">
     {Array.from({ length: view === "cards" ? 8 : 9 }, (_, index) => <div key={index} className="lib-skeleton-row">
@@ -979,7 +884,7 @@ function ItemTable({
   }
   const results = items.map((item, index) => <ItemRow key={item.id} item={item} index={index}
     catalog={catalog} checked={selected && selectedIds.has(item.id)} selecting={!!selected?.length} onSelect={select} activateItem={activate}
-    inLibrary={inLibrary} last={index === (playlistOrder?.length ?? items.length) - 1} playlistId={playlistId}
+    inLibrary={inLibrary} large={view === "cards"} last={index === (playlistOrder?.length ?? items.length) - 1} playlistId={playlistId}
     reasons={reasons} selectedTags={selectedTags} showMissing={showMissing} onTag={onTag} onPerformance={onPerformance}
     reorder={reorder} setEditTarget={openEdit} setShareTarget={setShareTarget} setRemove={setRemove} />);
 
@@ -1074,8 +979,18 @@ function QueueActions({item, active, playlistId}: {item:ItemDto; active:boolean;
   </>;
 }
 
+/** The row menu opens to the side with room: the player bar and the page edge never cover it. */
+function placeRowMenu(menu: HTMLElement | null) {
+  const row = menu?.parentElement?.getBoundingClientRect();
+  if (!menu || !row) return;
+  const below = (document.querySelector(".mini-player-body")?.getBoundingClientRect().top ?? innerHeight) - row.bottom - 14;
+  const up = menu.offsetHeight > below && row.top > below;
+  menu.classList.toggle("up", up);
+  menu.style.maxHeight = `${Math.max(180, (up ? row.top : below) - 6)}px`;
+}
+
 type ItemRowProps = Pick<ItemTableProps, "selectedTags" | "showMissing" | "onPerformance" | "reorder" | "onTag" | "playlistId" | "reasons"> & {
-  item: ItemDto; index: number; catalog: TagCatalog; checked?: boolean; last: boolean; inLibrary: boolean;
+  item: ItemDto; index: number; catalog: TagCatalog; checked?: boolean; last: boolean; inLibrary: boolean; large?: boolean;
   /** Some rows are selected: on the phone a tap toggles selection (task 29, P07). */
   selecting?: boolean;
   onSelect: (id: string, checked: boolean) => void;
@@ -1084,7 +999,7 @@ type ItemRowProps = Pick<ItemTableProps, "selectedTags" | "showMissing" | "onPer
   setShareTarget: (target: ShareTarget) => void;
   setRemove: (item: ItemDto) => void;
 };
-const ItemRow = React.memo(function ItemRow({ item, index, catalog, checked, selecting, last, inLibrary, selectedTags, showMissing,
+const ItemRow = React.memo(function ItemRow({ item, index, catalog, checked, selecting, last, large, inLibrary, selectedTags, showMissing,
   reasons, reorder, onTag, onPerformance, onSelect, playlistId, activateItem, setEditTarget, setShareTarget, setRemove }: ItemRowProps) {
   const { notes } = useNotes();
   const { notify, refresh } = useData();
@@ -1148,7 +1063,7 @@ const ItemRow = React.memo(function ItemRow({ item, index, catalog, checked, sel
   const { warmCover } = usePlayerCommands();
   const coverLabel = `${playLabel} ${item.title}`;
   const activate = () => activateItem(item, index);
-  const artwork = <ItemArtwork source={artworkSource} kind={item.kind} />;
+  const artwork = <ItemArtwork source={artworkSource} kind={item.kind} size={large ? "cover" : "thumb"} />;
   const cover = inLibrary || playlistId ? (
     <button type="button" className={`item-art entry-cover art-${index % 6}`}
       aria-label={video ? `${coverLabel} · обложка` : coverLabel} title={playlistSoundError ?? (available ? coverLabel : "Нет рабочего источника")}
@@ -1271,7 +1186,7 @@ const ItemRow = React.memo(function ItemRow({ item, index, catalog, checked, sel
       <summary aria-label={`Действия с ${item.title}`}>
         <MoreHorizontal size={19} />
       </summary>
-      {menuOpen && <div className="dropdown" onClick={(event) => {
+      {menuOpen && <div className="dropdown" ref={placeRowMenu} onClick={(event) => {
         if (event.target instanceof Element && event.target.closest("button:not(:disabled), a")) {
           const details = event.currentTarget.parentElement;
           if (details instanceof HTMLDetailsElement) {
@@ -1302,7 +1217,7 @@ const ItemRow = React.memo(function ItemRow({ item, index, catalog, checked, sel
         <div className="item-name-actions">{itemTitle}{video && <Video size={13} className="entry-kind" aria-label="Видео" />}</div>
         <div className="entry-sub">
           {showMissing
-            ? <small className="missing-reasons">Не указано · {missing.map(k => missingLabels[k]).join(", ")}</small>
+            ? <small className="missing-reasons">Не указано: {missing.map(k => missingLabels[k].toLocaleLowerCase()).join(", ")}</small>
             : artists.length
               ? <span className="entry-artists">{artists.map((artist, i) => <React.Fragment key={artist.id}>{i > 0 && ", "}
                   {onTag ? <button type="button" className="entry-artist" onClick={() => onTag(artist.id)}>{artist.name}</button> : <span>{artist.name}</span>}
@@ -1572,28 +1487,17 @@ function PlaylistsPage({ query, onQuery, onCreate, playlistLibrary }: {
   const shared = savedPlaylists.filter(playlist => matchesSearch(query, playlist.title, playlist.sharedBy));
   const resultCount = playlists.length + shared.length;
   return (
-    <>
-      <div className="title-row library-title-row">
-        <h1>Плейлисты</h1>
-        <Button className="primary" onClick={() => { playlistLibrary.cancelPending(); onCreate(); }} aria-label="Создать плейлист" title="Создать плейлист">
-          <Plus size={17} />
-          <span>Создать плейлист</span>
-        </Button>
-      </div>
-      <div className="section-heading">
-        <h2>
-          Найдено <span>{resultCount}</span>
-        </h2>
-        <label className="search-input">
-          <Search size={16} />
-          <input
-            ref={searchInput} aria-label="Поиск плейлистов"
-            value={query}
-            onChange={(e) => onQuery(e.target.value)}
-            placeholder="Поиск по названию и заметкам…"
-          />
+    <Page head={<header className="page-head">
+        <div><h1>Плейлисты</h1><p aria-live="polite">{query ? `Найдено: ${resultCount}` : `${resultCount.toLocaleString("ru")} ${playlistWord(resultCount)}`}</p></div>
+        <label className="ds-search page-search">
+          <Search size={17} aria-hidden="true" />
+          <input ref={searchInput} aria-label="Поиск плейлистов" value={query} onChange={(e) => onQuery(e.target.value)} placeholder="Название или заметка" />
         </label>
-      </div>
+        <Button className="primary" onClick={() => { playlistLibrary.cancelPending(); onCreate(); }} aria-label="Создать плейлист" title="Создать плейлист">
+          <Plus size={18} />
+          <span>Новый плейлист</span>
+        </Button>
+      </header>}>
       <NotesLoadError />
       {savedError && <ErrorMessage error={savedError.message} />}
       <ErrorMessage error={playlistLibrary.error} />
@@ -1628,8 +1532,12 @@ function PlaylistsPage({ query, onQuery, onCreate, playlistLibrary }: {
       {!resultCount && !savedError && !savedLoading && !query && (
         <EmptyState title="Здесь будут ваши плейлисты" text="Соберите плейлист из записей или задайте правила подбора." />
       )}
-    </>
+    </Page>
   );
+}
+function playlistWord(n: number) {
+  const last = n % 10, tens = n % 100;
+  return last === 1 && tens !== 11 ? "плейлист" : last >= 2 && last <= 4 && (tens < 12 || tens > 14) ? "плейлиста" : "плейлистов";
 }
 function PlaylistRoute({ onBrowseTag }: { onBrowseTag: (id: string) => void }) {
   const { id } = useParams();
@@ -1792,25 +1700,23 @@ function PlaylistPage({ id, onBrowseTag }: { id: string; onBrowseTag: (id: strin
   }, [resolved, edit, hasMore, loadingMore, moreError]);
   const ownCover = playlist?.coverUrl && playlist.coverUrl + "&size=cover";
   const heroCover = ownCover ?? resolved?.cover?.url ?? card?.coverUrls?.[0];
-  const heroTint = useCoverTint(heroCover?.startsWith("https://i.ytimg.com/") ? heroCover.replace(/\/(sd|hq|maxres)default\.jpg$/, "/mqdefault.jpg") : heroCover);
   if (notFound)
     return (
-      <>
-        <PageTop label="Плейлист" />
+      <Page>
         <EmptyState
           title="Плейлист не найден"
           text="Возможно, он был удалён. Остальные подборки остаются в медиатеке."
           action={<Link className="button primary" to="/playlists">Все плейлисты</Link>}
         />
-      </>
+      </Page>
     );
   if (!playlist) {
     const status = error
       ? <><ErrorMessage error={error} /><Button onClick={() => void resolve(false, edit)}>Повторить</Button></>
       : <div className="loading-inline" role="status"><LoaderCircle className="spin" size={20} />Загружаем плейлист…</div>;
-    return <><PageTop label="Плейлисты" />{card && <h1>{card.title}</h1>}
+    return <Page head={card && <section className="hero"><PlaylistCover title={card.title} coverUrls={card.coverUrls} large /><div><h1>{card.title}</h1></div></section>}>
       {edit ? <Modal title="Изменить плейлист" close={() => setEdit(false)}>{status}</Modal> : status}
-    </>;
+    </Page>;
   }
   const automatic = playlist.definition.rule.type !== "items";
   // A shuffled start opens at a random entry of the whole playlist, not of the loaded rows.
@@ -1849,19 +1755,15 @@ function PlaylistPage({ id, onBrowseTag }: { id: string; onBrowseTag: (id: strin
     }
   }
   return (
-    <>
-      <PageTop label="Плейлисты">
-        <Link className="text-button" to="/playlists">
-          <ArrowLeft size={14} />К подборкам
-        </Link>
-      </PageTop>
-      <section className="playlist-detail-hero" style={heroTint ? { "--hero": heroTint } as React.CSSProperties : undefined}>
+    <Page head={<>
+      <Link className="back-link" to="/playlists"><ArrowLeft size={16} />Все плейлисты</Link>
+      <section className="hero">
         <PlaylistCover title={playlist.title} items={ownCover ? undefined : resolved?.items}
           coverUrls={ownCover ? [ownCover, ...(card?.coverUrls ?? [])] : resolved?.cover?.url ? [resolved.cover.url, ...(card?.coverUrls ?? [])] : card?.coverUrls} large />
         <div>
-          <span className="eyebrow">
-            {playlist.youtubeLinked ? "СВЯЗАН С YOUTUBE" : automatic ? "СОСТАВНОЙ ПЛЕЙЛИСТ" : "ВАШ ПЛЕЙЛИСТ"}
-          </span>
+          {(playlist.youtubeLinked || automatic) && <span className="ds-pill acc">
+            {playlist.youtubeLinked ? <><Youtube size={14} />Связан с YouTube</> : <><Sparkles size={14} />Собирается по правилам</>}
+          </span>}
           <h1>{playlist.title}</h1>
           {playlist.description && <p className="muted">{playlist.description}</p>}
           <div className="playlist-meta">
@@ -1870,7 +1772,6 @@ function PlaylistPage({ id, onBrowseTag }: { id: string; onBrowseTag: (id: strin
                 <span>
                   {resolved.total} {mediaWord(resolved.total)}
                 </span>
-                <i />
                 <span>{humanDuration(resolved.duration)}</span>
               </>
             )}
@@ -1920,7 +1821,7 @@ function PlaylistPage({ id, onBrowseTag }: { id: string; onBrowseTag: (id: strin
             </Popover>
           </div>
         </div>
-      </section>
+      </section></>}>
       <NoteEditor key={playlist.id} kind="playlist" id={playlist.id} />
       {playlist.youtubeLinked && !edit && (
         <React.Suspense fallback={<div role="status">Загружаем данные YouTube…</div>}>
@@ -2059,7 +1960,7 @@ function PlaylistPage({ id, onBrowseTag }: { id: string; onBrowseTag: (id: strin
           </div>
         </Modal>
       )}
-    </>
+    </Page>
   );
 }
 type EditorPreview = Omit<ResolvedPlaylist, "items"> & {items: Pick<ItemDto, "id" | "title" | "kind">[]; hasHistoryRules: boolean};
@@ -2202,7 +2103,7 @@ function PlaylistEditor({
               />
             </label>
             <label>
-              Описание <span className="muted">· необязательно</span>
+              <span>Описание <span className="muted">(необязательно)</span></span>
               <textarea
                 rows={2}
                 value={description}
@@ -2258,7 +2159,7 @@ function PlaylistEditor({
             </>}
           </div>
           {editRules && <aside className="preview-panel">
-            <span className="eyebrow">ПРЕДПРОСМОТР</span>
+            <span className="eyebrow">Предпросмотр</span>
             <h3>
               {previewBusy ? (
                 <>
@@ -2353,8 +2254,10 @@ function PlaylistEditor({
     </Modal>
   );
 }
+applyTheme();
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
+    <Scene />
     <BrowserRouter>
       <App />
     </BrowserRouter>

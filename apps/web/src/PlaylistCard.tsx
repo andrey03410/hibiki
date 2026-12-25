@@ -1,5 +1,5 @@
 import { Link } from "react-router";
-import { Link2, ListMusic, Pencil, Play, Sparkles, Youtube } from "lucide-react";
+import { Link2, Pencil, Play, Sparkles, Youtube } from "lucide-react";
 import type { ItemDto, PlaylistSummaryDto } from "@hibiki/contracts";
 import { mediaWord } from "./api";
 import { ArtworkImage } from "./ItemArtwork";
@@ -23,11 +23,8 @@ export function PlaylistCover({
     ?.sources.find(source => source.thumbnail)?.thumbnail;
   return (
     <div className={`cover art-${seed % 6} ${large ? "large" : ""} ${className}`}>
-      <span className="cover-orbit" />
-      <span className="cover-orbit second" />
       <span className="cover-mark">響</span>
       <ArtworkImage urls={[detailThumbnail, ...(coverUrls ?? [])]} />
-      <div className="cover-grain" />
     </div>
   );
 }
@@ -45,11 +42,7 @@ export function PlaylistCard({ playlist, hasNote, onShare, onPlay, onEdit }: {
         <button type="button" className="playlist-cover-play" onClick={onPlay}
           aria-label={`Воспроизвести плейлист «${playlist.title}»`}>
           <PlaylistCover title={playlist.title} coverUrls={playlist.coverUrls} />
-          <span className="cover-type">
-            {playlist.youtubeLinked ? <Youtube size={13} /> : playlist.manual ? <ListMusic size={13} /> : <Sparkles size={13} />}
-            {playlist.youtubeLinked ? "СВЯЗЬ С YOUTUBE" : playlist.manual ? "ВАШ ВЫБОР" : "ПО ПРАВИЛАМ"}
-          </span>
-          <span className="playlist-play-mark" aria-hidden="true"><Play size={22} fill="currentColor" /></span>
+          <span className="playlist-play-mark" aria-hidden="true"><Play size={20} fill="currentColor" /></span>
         </button>
         <button type="button" className="playlist-cover-edit" aria-label={`Редактировать плейлист «${playlist.title}»`}
           title="Редактировать плейлист" onClick={event => onEdit(event.currentTarget)}><Pencil size={15} /></button>
@@ -60,12 +53,12 @@ export function PlaylistCard({ playlist, hasNote, onShare, onPlay, onEdit }: {
       {hasNote && <NoteIndicator />}
       {playlist.description && <p>{playlist.description}</p>}
       <div className="playlist-card-footer">
-        <span className="small muted">
+        <span className="playlist-card-count">{playlist.youtubeLinked ? <Youtube size={14} aria-label="Связан с YouTube" /> : playlist.manual ? null : <Sparkles size={14} aria-label="Собирается по правилам" />}
           {playlist.trackCount === null ? "—" : `${playlist.trackCount} ${mediaWord(playlist.trackCount)}`}
         </span>
         <button type="button" className="button subtle compact playlist-card-share" onClick={onShare}
           onFocus={() => void import("./Sharing")} onPointerEnter={() => void import("./Sharing")}>
-          <Link2 size={14} aria-hidden="true" /> Поделиться
+          <Link2 size={15} aria-hidden="true" /> Поделиться
         </button>
       </div>
     </article>

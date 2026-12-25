@@ -748,6 +748,8 @@ export class PlayerCards {
   /** Whether the playing queue came from this playlist, and its shuffle state. */
   playlistShuffle = (playlistId: string | null): PlaylistShuffleState =>
     !this.id || (playlistId !== null && this.playlistId !== playlistId) ? "idle" : this.shuffled ? "shuffled" : "ordered";
+  /** Whether this playlist is the origin of the queue and how far the queue has come. */
+  playlistPlayback = (playlistId: string) => !this.id || this.playlistId !== playlistId ? "" : this.card.playing ? "playing" : "paused";
   update(id: string | undefined, card: PlayerCardState, editable: boolean, playlistId?: string, shuffled = false) {
     this.playlistId = playlistId;
     this.shuffled = shuffled;

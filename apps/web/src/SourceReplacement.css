@@ -25,9 +25,9 @@
   display: grid;
   gap: 8px;
   padding: 12px;
-  border: 1px solid #ac83c829;
+  border: 1px solid var(--line-2);
   border-radius: 6px;
-  font-size: 12px;
+  font-size: 13.5px;
   overflow-wrap: anywhere;
 }
 
@@ -62,11 +62,11 @@
   gap: 12px;
   margin: 0;
   padding: 12px;
-  border: 1px solid #ac83c829;
+  border: 1px solid var(--line-2);
   border-radius: 6px;
   min-width: 0;
 }
 
 .visual-editor-fields legend {
-  font-size: 13px;
+  font-size: 14.5px;
 }

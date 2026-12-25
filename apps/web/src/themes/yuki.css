@@ -1,0 +1,82 @@
+/*
+ * Theme «Юки»: winter lake, ice and liquefied gas.
+ * The only place with raw colours and pictures. A new theme is a copy of this
+ * file with other values plus an entry in design/theme.ts. See .ai/design/README.md → «Темы».
+ */
+:root[data-theme="yuki"] {
+  color-scheme: light;
+
+  /* pictures: the sharp scene, its blurred copy for ice surfaces, snow and gas textures */
+  --scene: url("./yuki/scene.webp"); --scene-soft: url("./yuki/soft.webp"); --scene-pos: 50% 50%;
+  --snow-near: url("./yuki/snow-near.webp"); --snow-far: url("./yuki/snow-far.webp");
+  --gas-deep: url("./yuki/gas-deep.webp"); --gas-glint: url("./yuki/gas-glint.webp"); --gas-jet: url("./yuki/gas-jet.webp");
+
+  /* text */
+  --text: #12323c; --text-2: #22434e; --text-3: #315059; --text-4: #3d5b65;
+  --placeholder: #46646e;
+
+  /* surfaces */
+  --bg: #bfe4f0;
+  --s1: rgba(255, 255, 255, .44); --s2: rgba(255, 255, 255, .62); --s3: rgba(255, 255, 255, .84); --solid: #fff;
+  --pop: #f0fafd; --tint: rgba(178, 230, 240, .5);
+  --line: rgba(16, 92, 108, .14); --line-2: rgba(16, 92, 108, .27);
+  --hi-9: rgba(255, 255, 255, .95); --hi-7: rgba(255, 255, 255, .76); --hi-5: rgba(255, 255, 255, .52); --hi-3: rgba(255, 255, 255, .3); --hi-2: rgba(255, 255, 255, .16);
+  --shade: rgba(12, 58, 70, .16); --shade-2: rgba(12, 58, 70, .3); --veil: rgba(10, 58, 76, .34); --cover-veil: rgba(8, 60, 78, .54);
+  --pane: linear-gradient(140deg, rgba(255, 255, 255, .68), rgba(255, 255, 255, .38) 46%, rgba(222, 246, 252, .52));
+  --row: linear-gradient(100deg, rgba(255, 255, 255, .48), rgba(255, 255, 255, .26) 40%, rgba(255, 255, 255, .32) 62%, rgba(206, 240, 250, .38));
+  --row-now: linear-gradient(100deg, rgba(190, 238, 246, .88), rgba(255, 255, 255, .54));
+  --float: linear-gradient(155deg, rgba(248, 254, 255, .9), rgba(226, 246, 252, .82));
+  --float-solid: linear-gradient(165deg, #fafeff, #e8f8fc);
+  --slab-tint: linear-gradient(180deg, rgba(243, 251, 254, .58), rgba(243, 251, 254, .78) 460px);
+  --slab-facets: repeating-linear-gradient(114deg, transparent 0 278px, rgba(255, 255, 255, .05) 280px, rgba(255, 255, 255, .2) 418px, transparent 420px 456px, rgba(255, 255, 255, .14) 458px, rgba(255, 255, 255, .04) 505px, transparent 507px 1114px, rgba(255, 255, 255, .03) 1116px, rgba(255, 255, 255, .18) 1333px, transparent 1335px 2100px);
+  --side-tint: linear-gradient(114deg, transparent 0 30%, rgba(255, 255, 255, .22) 48%, transparent 48.3% 60%, rgba(255, 255, 255, .14) 60.2%, transparent 74%), linear-gradient(180deg, rgba(243, 251, 254, .68), rgba(243, 251, 254, .8));
+  --glare: linear-gradient(112deg, transparent 40%, rgba(255, 255, 255, .8) 50%, transparent 58%), rgba(255, 255, 255, .62);
+
+  /* light edges and shadows */
+  --edge: inset 1px 1px 0 rgba(255, 255, 255, .95), inset -1px -1px 0 rgba(255, 255, 255, .5), inset 0 -14px 20px -17px rgba(70, 196, 216, .7);
+  --edge-soft: inset 1px 1px 0 rgba(255, 255, 255, .8), inset -1px -1px 0 rgba(255, 255, 255, .35);
+  --sunk: inset 0 1px 3px rgba(8, 70, 90, .14), inset 0 -1px 0 rgba(255, 255, 255, .85);
+  --lift: 0 1px 2px rgba(12, 58, 70, .05), 0 8px 22px rgba(12, 58, 70, .09);
+  --lift-2: 0 4px 10px rgba(12, 58, 70, .08), 0 22px 54px rgba(12, 58, 70, .22);
+  --glow: inset 0 0 60px rgba(255, 255, 255, .45), inset 0 0 0 7px rgba(255, 255, 255, .16);
+
+  /* accent and states */
+  --deep: #094c5a; --accent: #0f7886; --accent-2: #0b6472; --accent-ink: #fff; --glacier: #3fb3c2; --halo: rgba(63, 179, 194, .22);
+  --mark: rgba(63, 179, 194, .34);
+  --act: linear-gradient(110deg, #0d6f7d, #1f6fa3); --act-edge: inset 0 1px 0 rgba(255, 255, 255, .45), inset 0 -10px 16px -10px rgba(134, 234, 246, .55), 0 6px 18px rgba(13, 111, 125, .28);
+  --love: #cc4a41;
+  --ok: #17684e; --ok-soft: rgba(186, 236, 214, .66); --warn: #70490a; --warn-soft: rgba(252, 228, 178, .74); --danger: #9b2a3d; --danger-soft: rgba(252, 206, 214, .7);
+
+  /* tags */
+  --g-source: #0f8a9c; --g-artist: #b4487c; --g-genre: #1f8a63; --g-mood: #a86d08; --g-extra: #3f6fc4; --g-performance: #5f6f9c; --chip-ink: #0b2a33;
+  --mood-calm: #2b8fc4; --mood-epic: #c8601f; --mood-joy: #b07a00; --mood-fast: #c43a70; --mood-dark: #6a5aa0; --mood-drama: #c04455;
+  --mood-lyric: #b04f8c; --mood-mystery: #6b58d0; --mood-melancholy: #4a72b4; --mood-rage: #b83a2c;
+
+  /* liquefied gas */
+  --gas: linear-gradient(90deg, #0c6876, #2496a8 55%, #5cc6d4); --gas-track: rgba(42, 140, 160, .2); --gas-buffer: rgba(42, 140, 160, .26);
+  --gas-shell: inset 0 1px 3px rgba(8, 70, 90, .3), inset 0 -1px 0 rgba(255, 255, 255, .85), 0 0 0 1px rgba(255, 255, 255, .55);
+  --gas-gloss: linear-gradient(180deg, rgba(255, 255, 255, .6), rgba(255, 255, 255, .04) 44%, transparent 66%, rgba(255, 255, 255, .22));
+  --drop: radial-gradient(circle at 34% 28%, #fff 14%, #c9f3f8 42%, #3fb3c2);
+  --gas-2: linear-gradient(90deg, #3f78c8, #7fa8e6); --gas-3: linear-gradient(90deg, #c99034, #ecc67a); --gas-4: linear-gradient(90deg, #7d6bc4, #a99be0); --gas-5: linear-gradient(90deg, #c25566, #ea99a8);
+
+  /* the player bar: dark lake water */
+  --bar: linear-gradient(180deg, rgba(255, 255, 255, .2), transparent 24%, transparent 78%, rgba(120, 232, 246, .3)), linear-gradient(114deg, transparent 28%, rgba(190, 246, 255, .13) 28.2%, rgba(190, 246, 255, .03) 33%, transparent 33.2%, transparent 61%, rgba(255, 255, 255, .11) 61.2%, rgba(160, 236, 250, .05) 68%, transparent 68.2%), linear-gradient(100deg, rgba(4, 40, 62, .94), rgba(5, 66, 90, .92) 24%, rgba(8, 86, 110, .9) 52%, rgba(7, 70, 108, .92) 78%, rgba(6, 48, 88, .94));
+  --bar-edge: inset 0 1.5px 0 rgba(255, 255, 255, .8), inset 0 0 0 1px rgba(200, 246, 255, .28), inset 0 -14px 18px -12px rgba(134, 234, 246, .7), 0 14px 34px rgba(8, 50, 70, .26);
+  --bar-ink: #fff; --bar-ink-2: #d3f0f6; --bar-on: #8fe9f5; --bar-love: #ff9d8e; --bar-hover: rgba(255, 255, 255, .18);
+  --bar-gas: linear-gradient(90deg, #4fc0d0, #a6ecf4); --bar-gas-track: rgba(4, 40, 60, .55); --bar-gas-buffer: rgba(190, 240, 250, .26);
+  --bar-gas-shell: inset 0 1px 2px rgba(0, 30, 50, .5), 0 0 0 1px rgba(210, 248, 255, .55);
+  --pearl: radial-gradient(circle at 34% 24%, #fff 22%, #d8f6fa 58%, #93dce8); --pearl-ink: #0b5f6e; --pearl-edge: inset 0 -5px 9px rgba(20, 120, 146, .32), inset 0 0 0 1px #fff, 0 6px 18px rgba(3, 40, 60, .32);
+  --pearl-deep: radial-gradient(circle at 34% 22%, #7fd9e4, #148093 55%, #0c5f77); --pearl-deep-edge: inset 0 2px 1px rgba(255, 255, 255, .7), inset 0 -8px 14px rgba(120, 230, 244, .5), 0 10px 26px rgba(10, 90, 112, .38);
+  --ava: linear-gradient(140deg, #fff, #8fdbe6 60%, #9cc4ee); --ava-ink: #0b4a57;
+
+  /* the video stage stays dark in every theme */
+  --stage: #06222e; --stage-ink: #fff; --stage-ink-2: #d3f0f6; --stage-veil: linear-gradient(transparent, rgba(4, 32, 44, .88) 40%, rgba(4, 32, 44, .96));
+
+  /* covers without a picture */
+  --art-0: linear-gradient(150deg, #cdeaf4, #7cc3d8 55%, #3d8fae); --art-1: linear-gradient(150deg, #f7d9cd, #e79c8f 55%, #b9595a); --art-2: linear-gradient(150deg, #c9d8f6, #7d9adb 55%, #44599f);
+  --art-3: linear-gradient(150deg, #cfeee0, #78bfa5 55%, #2f7d6c); --art-4: linear-gradient(150deg, #e7dcf4, #ab95d3 55%, #6c5aa3); --art-5: linear-gradient(150deg, #fbe9c4, #e6bd74 55%, #ad7a35);
+  --art-ink: #fff;
+}
+@media (max-aspect-ratio: 3/4) {
+  :root[data-theme="yuki"] { --scene: url("./yuki/scene-phone.webp"); --scene-soft: url("./yuki/soft-phone.webp"); }
+}

@@ -193,3 +193,22 @@ export function fitTrail(m: TrailWidths, maxLines = 2): { inside: number; near: 
     [a, b] = next;
   }
 }
+
+/** Splits a name into parts that match the typed words and the rest; ё equals е, case is ignored. */
+export function matchParts(text: string, query: string): { text: string; hit: boolean }[] {
+  const plain = (value: string) => value.toLocaleLowerCase("ru").replaceAll("ё", "е");
+  const source = plain(text), words = plain(query).split(/\s+/).filter(Boolean).sort((a, b) => b.length - a.length);
+  // Some letters change length in lower case: without equal lengths positions would be wrong.
+  if (!words.length || source.length !== text.length) return [{ text, hit: false }];
+  const parts: { text: string; hit: boolean }[] = [];
+  let rest = 0, at = 0;
+  while (at < source.length) {
+    const word = words.find(candidate => source.startsWith(candidate, at));
+    if (!word) { at++; continue; }
+    if (at > rest) parts.push({ text: text.slice(rest, at), hit: false });
+    parts.push({ text: text.slice(at, at + word.length), hit: true });
+    rest = at += word.length;
+  }
+  if (rest < text.length) parts.push({ text: text.slice(rest), hit: false });
+  return parts;
+}

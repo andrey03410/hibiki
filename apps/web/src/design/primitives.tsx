@@ -44,6 +44,56 @@ export function GenerativeCover({ seed, className = "", style }: { seed: string;
   return <div className={`ds-gencover ${className}`} style={{ background: cover.background, ...style }} aria-hidden><span>{cover.monogram}</span></div>;
 }
 
+/** Tube with liquefied gas: the only way shares and progress are drawn. `value` is a percentage. */
+export function Gas({ value, className = "", color }: { value: number; className?: string; color?: string }) {
+  return <span className={`gas ${className}`} style={{ "--progress": `${Math.max(0, Math.min(100, value))}%`, ...(color ? { "--g": color } : {}) } as CSSProperties} aria-hidden="true"><b /></span>;
+}
+
+/** Several gases in one tube; a part without a colour stays empty. */
+export function GasMix({ parts, className = "" }: { parts: { share: number; color?: string }[]; className?: string }) {
+  return <span className={`gas mix ${className}`} aria-hidden="true">
+    {parts.filter(part => part.share > 0).map((part, index) => <b key={index} className={part.color ? "" : "void"} style={{ "--w": part.share, "--g": part.color } as CSSProperties} />)}
+  </span>;
+}
+
+/**
+ * Highlight that glides to the selected child. Put the returned ref on a
+ * positioned container and render `<span className="ds-glide" />` in it.
+ */
+export function useGlide<T extends HTMLElement>(selector: string) {
+  const ref = useRef<T>(null);
+  const watch = useRef<{ observer?: ResizeObserver; seen: WeakSet<Element>; placed: string; place: () => void }>(undefined);
+  // Every render may move the selection; an unchanged place writes nothing.
+  useLayoutEffect(() => {
+    const host = ref.current;
+    if (!host) return;
+    const place = () => {
+      const target = host.querySelector<HTMLElement>(selector);
+      const box = target && [target.offsetLeft, target.offsetTop, target.offsetWidth, target.offsetHeight];
+      const placed = box ? box.join() : "";
+      if (watch.current!.placed === placed) return;
+      watch.current!.placed = placed;
+      if (!box) { delete host.dataset.glide; return; }
+      ["--gx", "--gy", "--gw", "--gh"].forEach((name, index) => host.style.setProperty(name, `${box[index]}px`));
+      host.dataset.glide = "on";
+    };
+    if (!watch.current) {
+      watch.current = { seen: new WeakSet(), placed: "", place };
+      watch.current.observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => watch.current?.place());
+    }
+    const { observer, seen } = watch.current;
+    watch.current.place = place;
+    for (const element of [host, ...host.children]) if (!seen.has(element) && !element.classList.contains("ds-glide")) { seen.add(element); observer?.observe(element); }
+    place();
+  });
+  useLayoutEffect(() => {
+    // The first placement must not slide in from the corner.
+    const frame = requestAnimationFrame(() => { if (ref.current) ref.current.dataset.glideReady = ""; });
+    return () => { cancelAnimationFrame(frame); watch.current?.observer?.disconnect(); watch.current = undefined; };
+  }, []);
+  return ref;
+}
+
 /**
  * Anchored popover on top of the native Popover API: light dismiss, Esc and
  * top layer come from the browser; we only place it next to the anchor.
@@ -52,7 +102,7 @@ export function usePopover(placement: "start" | "end" = "start") {
   const anchorRef = useRef<HTMLElement | null>(null);
   const popRef = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
-  const closedAt = useRef(-Infinity);
+  const dismissed = useRef(false);
 
   const place = useCallback(() => {
     const anchor = anchorRef.current, pop = popRef.current;
@@ -84,11 +134,22 @@ export function usePopover(placement: "start" | "end" = "start") {
     if (pop?.matches(":popover-open")) pop.hidePopover();
   }, []);
   const toggle = useCallback(() => {
-    // A light-dismiss caused by the click on the anchor itself must not reopen it.
-    if (performance.now() - closedAt.current < 250) return;
+    // The browser closes the popover on pointerdown, before this click: the same press must not reopen it.
+    if (dismissed.current) { dismissed.current = false; return; }
     if (popRef.current?.matches(":popover-open")) hide(); else show();
   }, [hide, show]);
 
+  useEffect(() => {
+    // Runs before the light dismiss: remembers a press on the anchor of an open popover, however long it lasts.
+    const press = (event: PointerEvent) => {
+      dismissed.current = !!popRef.current?.matches(":popover-open") && event.target instanceof Node && !!anchorRef.current?.contains(event.target);
+    };
+    // A keyboard click has no press before it.
+    const key = () => { dismissed.current = false; };
+    document.addEventListener("pointerdown", press, true);
+    document.addEventListener("keydown", key, true);
+    return () => { document.removeEventListener("pointerdown", press, true); document.removeEventListener("keydown", key, true); };
+  }, []);
   useEffect(() => {
     if (!open) return;
     const update = () => place();
@@ -107,12 +168,10 @@ export function usePopover(placement: "start" | "end" = "start") {
     ref: popRef,
     popover: "auto" as const,
     onToggle: (event: React.ToggleEvent<HTMLDivElement>) => {
-      const opened = event.newState === "open";
-      if (!opened) closedAt.current = performance.now();
-      setOpen(opened);
+      setOpen(event.newState === "open");
     },
   };
-  return { anchorRef, popoverProps, open, show, hide, toggle, place };
+  return { anchorRef, popRef, popoverProps, open, show, hide, toggle, place };
 }
 
 export function Popover({ control, className = "", children, label }: {
@@ -163,7 +222,9 @@ export function Segmented<T extends string>({ value, options, onChange, label }:
   onChange: (value: T) => void;
   label: string;
 }) {
-  return <div className="ds-seg" role="group" aria-label={label}>
+  const ref = useGlide<HTMLDivElement>('[aria-pressed="true"]');
+  return <div ref={ref} className="ds-seg" role="group" aria-label={label}>
+    <span className="ds-glide" aria-hidden="true" />
     {options.map(option => <button key={option.value} type="button" title={option.title} aria-pressed={option.value === value} onClick={() => onChange(option.value)}>{option.label}</button>)}
   </div>;
 }
@@ -174,7 +235,7 @@ export function ProgressRing({ done, total, size = 34 }: { done: number; total: 
   const complete = done >= total;
   return <span className="ds-ring" style={{ width: size, height: size }} title={`Разметка: ${done} из ${total}`}>
     <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden>
-      <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="rgba(255,255,255,.08)" strokeWidth="3" />
+      <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="var(--line)" strokeWidth="3" />
       <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={complete ? "var(--ok)" : "var(--accent)"} strokeWidth="3" strokeLinecap="round"
         strokeDasharray={length} strokeDashoffset={length * (1 - part)} transform={`rotate(-90 ${size / 2} ${size / 2})`} style={{ transition: "stroke-dashoffset var(--t-slow) var(--ease-out), stroke var(--t)" }} />
     </svg>

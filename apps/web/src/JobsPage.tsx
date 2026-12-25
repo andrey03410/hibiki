@@ -1,10 +1,11 @@
+import { Page } from "./design/scene";
 import { useState } from "react";
 import { Download, Plus, LoaderCircle, CircleAlert, CheckCircle2, RefreshCw } from "lucide-react";
 import type { JobDto } from "@hibiki/contracts";
 import { api, formatBytes } from "./api";
 import { ArchivePreview } from "./ArchivePreview";
 import { Button, EmptyState, ErrorMessage, Modal, useData } from "./WorkspaceUi";
-import { Segmented } from "./design/primitives";
+import { Gas, Segmented } from "./design/primitives";
 
 const isActive = (job: JobDto) => job.state === "running" || job.state === "queued";
 /** «Сейчас» — running and queued work, «Ранее» — finished jobs. */
@@ -204,13 +205,11 @@ export default function JobsPage() {
                     hour: "2-digit",
                     minute: "2-digit",
                   })}
-                  {job.attempt > 1 ? ` · Попытка ${job.attempt}` : ""}
+                  {job.attempt > 1 ? `, попытка ${job.attempt}` : ""}
                 </p>
                 {active && (
                   <>
-                    <div className="progress-track">
-                      <span style={{ width: `${percent}%` }} />
-                    </div>
+                    <Gas value={percent} />
                     <div className="progress-meta">
                       <span>
                         {uploading
@@ -300,18 +299,17 @@ export default function JobsPage() {
     }
   }
   return (
-    <>
-      <header className="page-head with-actions">
+    <Page head={<header className="page-head">
         <div>
           <h1>Задания</h1>
           <p>Импорт, скачивание и перенос продолжаются, пока вы слушаете.</p>
         </div>
         <span className="ds-pill ok"><span className="online-dot" />Обновляется автоматически</span>
         <Button className="primary" onClick={openImport}>
-          <Plus size={17} />
+          <Plus size={18} />
           Добавить медиа
         </Button>
-      </header>
+      </header>}>
       <Segmented label="Фильтр заданий" value={filter} onChange={setFilter} options={[
         { value: "all", label: "Все задания" },
         { value: "active", label: "В работе" },
@@ -345,6 +343,6 @@ export default function JobsPage() {
           {importResult.result != null && <JobReport result={importResult.result} />}
         </Modal>
       )}
-    </>
+    </Page>
   );
 }

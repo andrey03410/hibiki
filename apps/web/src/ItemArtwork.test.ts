@@ -21,7 +21,7 @@ it("uses YouTube's small thumbnail for legacy and imported video sources", () =>
     const markup = renderToStaticMarkup(createElement(ItemArtwork, {
       kind: "video", source: { provider: "youtube", externalId: "abcdefghijk", thumbnail },
     }));
-    expect(markup).toContain('src="https://i.ytimg.com/vi/abcdefghijk/default.jpg"');
+    expect(markup).toContain('src="https://i.ytimg.com/vi/abcdefghijk/mqdefault.jpg"');
   }
 });
 

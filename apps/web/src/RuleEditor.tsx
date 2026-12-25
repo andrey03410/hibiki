@@ -81,7 +81,7 @@ export default function RuleEditor({
           <option value="difference">Добавить с исключениями</option>
         </select>
         <span className="rule-depth">
-          {depth === 0 ? "СОСТАВ" : `ПРАВИЛО ${depth + 1}`}
+          {depth === 0 ? "Состав" : `Правило ${depth + 1}`}
         </span>
       </div>
       {rule.type === "history" && (
@@ -272,7 +272,7 @@ export default function RuleEditor({
       )}
       {rule.type === "difference" && (
         <>
-          <span className="rule-group-label">ДОБАВИТЬ</span>
+          <span className="rule-group-label">Добавить</span>
           <RuleEditor
             library={library}
             rule={rule.include}
