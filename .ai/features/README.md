@@ -23,7 +23,7 @@
 | [29. Мобильная версия сайта](29-mobile-adaptation/README.md) | `product` | Аудит телефона, продуктовые и технические решения на подтверждении |
 | [30. Паритет агента и пакетный MCP](30-agent-parity/README.md) | `merged` | [PR №48](https://github.com/andrey03410/hibiki/pull/48), автономно, 751 тест, живой MCP и ревью, [проверка](30-agent-parity/verify.md) |
 | [37. Быстрый старт во время догрузки](37-start-latency/README.md) | `merged` | [PR №57](https://github.com/andrey03410/hibiki/pull/57), автономно, 834 теста, Chrome на стенде и замеры на проде, [проверка](37-start-latency/verify.md) |
-| [38. Свой клип к общему звуку](38-clip-over-shared-sound/README.md) | `merged` | PRLINK, автономно, [issue 58](https://github.com/andrey03410/hibiki/issues/58), [проверка](38-clip-over-shared-sound/verify.md) |
+| [38. Свой клип к общему звуку](38-clip-over-shared-sound/README.md) | `merged` | [PR №60](https://github.com/andrey03410/hibiki/pull/60), автономно, [issue 58](https://github.com/andrey03410/hibiki/issues/58), [проверка](38-clip-over-shared-sound/verify.md) |
 
 Процесс — [feature](../../.claude/skills/feature/SKILL.md).
 

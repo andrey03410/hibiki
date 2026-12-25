@@ -15,6 +15,22 @@ export interface CoverTarget { itemIds: string[]; playlistIds: string[] }
 const normalizing = new ArtworkCache(4, 2);
 const batch = 500;
 
+// A batch may arrive all at once. Waiting requests keep their bodies in the socket, not in memory.
+const maxBodies = 6, bodyTimeout = 60_000;
+let bodies = 0;
+const waiting: Array<() => void> = [];
+async function withBodySlot<T>(run: () => Promise<T>) {
+  if (bodies < maxBodies) bodies++;
+  else await new Promise<void>(resolve => waiting.push(resolve));
+  try {
+    return await run();
+  } finally {
+    const next = waiting.shift();
+    if (next) next();
+    else bodies--;
+  }
+}
+
 export async function checkCoverTarget(db: Pick<Db, "item" | "playlist">, ownerId: string, target: CoverTarget) {
   const itemIds = [...new Set(target.itemIds)], playlistIds = [...new Set(target.playlistIds)];
   invariant(itemIds.length + playlistIds.length > 0, 400, "cover_target", "Укажите записи или плейлисты");
@@ -62,10 +78,18 @@ export async function clearCover(db: Db, ownerId: string, target: CoverTarget) {
 
 export async function receiveCoverUpload(request: FastifyRequest, db: Db, ownerId: string, target: CoverTarget) {
   await checkCoverTarget(db, ownerId, target);
-  const part = await request.file({ limits: { files: 1, fileSize: maxUploadBytes }, throwFileSizeLimit: false });
-  invariant(part?.fieldname === "file", 400, "file_required", "Поместите картинку в поле file");
-  const chunks: Buffer[] = [];
-  for await (const chunk of part.file) chunks.push(chunk as Buffer);
-  invariant(!part.file.truncated, 413, "file_too_large", "Картинка превышает 10 МБ");
-  return setCover(db, ownerId, target, Buffer.concat(chunks));
+  return withBodySlot(async () => {
+    // A stalled client must not hold the slot.
+    const stalled = setTimeout(() => request.raw.destroy(new Error("Cover upload timed out")), bodyTimeout);
+    const chunks: Buffer[] = [];
+    try {
+      const part = await request.file({ limits: { files: 1, fileSize: maxUploadBytes }, throwFileSizeLimit: false });
+      invariant(part?.fieldname === "file", 400, "file_required", "Поместите картинку в поле file");
+      for await (const chunk of part.file) chunks.push(chunk as Buffer);
+      invariant(!part.file.truncated, 413, "file_too_large", "Картинка превышает 10 МБ");
+    } finally {
+      clearTimeout(stalled);
+    }
+    return setCover(db, ownerId, target, Buffer.concat(chunks));
+  });
 }

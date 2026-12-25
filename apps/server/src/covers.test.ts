@@ -107,6 +107,38 @@ describe("own covers through MCP", () => {
     expect(await covers()).toBe(0);
   });
 
+  it("shows the same picture again after it was cleared while its page was loading", async () => {
+    const songs = await Promise.all(Array.from({ length: 6 }, (_, i) => youtube(ctx.userId, "aaaaaaaaaa" + i)));
+    const colors = await Promise.all(songs.map((_, i) => picture("0x" + (i + 1) + "0" + (i + 1) + "0ff", "1200x1200", i + ".png")));
+    const targets = songs.map(song => ({ itemIds: [song.id] }));
+    await Promise.all(targets.map((target, i) => change(target, colors[i]!)));
+    const urls = await Promise.all(songs.map(async song => (await call("media_get", { itemId: song.id })).coverUrl + "&size=cover"));
+    const cookie = "hibiki_session=" + await app.auth.createSession(ctx.userId);
+    const load = () => Promise.all(urls.map(async url => (await app.inject({ url, headers: { cookie } })).statusCode));
+    const loading = load();
+    await call("cover_clear", { itemIds: songs.map(song => song.id) });
+    await loading;
+    // The row disappears between the check and the read, as in the race above.
+    const { ArtworkService } = await import("./artwork");
+    const service = new ArtworkService(ctx.db, ctx.root) as any;
+    const id = new URL(urls[0]!, "http://x").searchParams.get("v")!;
+    await expect(service.own(ctx.userId, id, "cover")).rejects.toMatchObject({ code: "artwork_not_found" });
+    await Promise.all(targets.map((target, i) => change(target, colors[i]!)));
+    expect(await load()).toEqual(songs.map(() => 200));
+    expect((await service.own(ctx.userId, id, "cover")).mime).toBe("image/webp");
+  });
+
+  it("accepts a batch of large files sent at once", async () => {
+    const songs = await Promise.all(Array.from({ length: 40 }, (_, i) => youtube(ctx.userId, "bbbbbbbbb" + String(i).padStart(2, "0"))));
+    const { uploads } = await call("cover_upload_begin", { covers: songs.map(song => ({ itemIds: [song.id] })) });
+    // Valid PNG followed by padding: big uploads, cheap pictures.
+    const body = Buffer.concat([await picture("green", "64x64"), Buffer.alloc(4 * 1024 ** 2)]);
+    const results = await Promise.all(uploads.map((upload: { uploadUrl: string }) => send(upload.uploadUrl, body)));
+    expect(results.map(result => result.status)).toEqual(songs.map(() => 200));
+    expect(await ctx.db.item.count({ where: { coverId: { not: null } } })).toBe(40);
+    expect(await covers()).toBe(1);
+  });
+
   it("refuses foreign targets, bad files and used links", async () => {
     const stranger = ctx.otherUserId;
     const own = await youtube(ctx.userId, "aaaaaaaaaaa"), foreign = await youtube(stranger, "bbbbbbbbbbb");

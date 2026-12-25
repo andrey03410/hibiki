@@ -275,7 +275,9 @@ export class ArtworkService {
   private async own(ownerId: string, id: string, size?: ArtworkSize): Promise<Artwork> {
     const original = () => this.originals.get(id, async () => {
       const cover = await this.db.cover.findFirst({ where: { id, ownerId }, select: { image: true } });
-      return cover ? { mime: "image/webp", bytes: Buffer.from(cover.image) } : undefined;
+      // Thrown, not returned: the picture may come back under the same id, so its absence must not be cached.
+      invariant(cover, 404, "artwork_not_found", "Обложка не найдена");
+      return { mime: "image/webp", bytes: Buffer.from(cover.image) };
     });
     const result = size
       ? await this.renditions[size].get(id, () => diskRendition(this.storageRoot, ownerId, id, size, original))

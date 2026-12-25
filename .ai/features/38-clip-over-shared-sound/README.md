@@ -2,11 +2,11 @@
 id: 38
 title: Свой клип к общему звуку
 track: product
-stage: build
+stage: merged
 branch: codex/38-clip-over-shared-sound
-pr:
+pr: https://github.com/andrey03410/hibiki/pull/60
 started: 2026-12-25
-merged:
+merged: 2026-12-25
 ---
 
 # 38. Свой клип к общему звуку
@@ -25,9 +25,9 @@ merged:
 - [x] Продукт — [product.md](product.md)
 - [x] Техника — [tech.md](tech.md)
 - [x] План — [plan.md](plan.md)
-- [ ] Реализация и QG — [verify.md](verify.md)
-- [ ] Проверка владельцем — автономный режим, без гейта
-- [ ] Влито
+- [x] Реализация и QG — [verify.md](verify.md)
+- [x] Проверка владельцем — автономный режим, без гейта
+- [x] Влито — [PR №60](https://github.com/andrey03410/hibiki/pull/60)
 
 ## Дополнение
 
