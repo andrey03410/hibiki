@@ -5,7 +5,7 @@ import type { Db } from "./db";
 import { HttpError, invariant } from "./errors";
 import { recoverWriters } from "./storage-writer";
 import { guardExternalUse } from "./external-uses";
-import { detachForReplacement } from "./visuals";
+import { bindOwnSound, detachForReplacement } from "./visuals";
 import { storagePath } from "./media";
 import { ownerAccess, requireHeavy } from "./kaname";
 import { attachYoutube, canonicalVideo, previewYoutube, youtubeCandidate, type StoredPreview } from "./replacement";
@@ -88,22 +88,25 @@ export async function replaceSource(
     db.$transaction(async (tx) => {
       const item = await tx.item.findFirst({
         where: { id: itemId, ownerId },
-        select: { preferredSourceId: true, kind: true, duration: true, visualRevision:true,visual:{select:{itemId:true}} },
+        select: { preferredSourceId: true, kind: true, duration: true, visualRevision:true,visual:{select:{soundSourceId:true}} },
       });
       invariant(item, 404, "item_not_found", "Медиа не найдено");
       // Asked only before a real change, after the change itself has been validated.
       const guard = () => guardExternalUse(tx, ownerId, { itemIds: [itemId] }, target.acknowledgeExternalUse);
-      invariant(!item.visual || target.clearVisualRevision !== undefined,409,"visual_attached",
+      invariant(!item.visual?.soundSourceId || target.clearVisualRevision !== undefined,409,"visual_attached",
         "У записи есть видеоряд. Для снятия и замены укажите clearVisualRevision с текущей ревизией.");
       invariant(target.clearVisualRevision === undefined || target.clearVisualRevision === item.visualRevision,
         409,"visual_revision_conflict","Видеоряд изменился. Откройте запись снова.");
-      const detach = () => detachForReplacement(tx,ownerId,itemId,target.clearVisualRevision);
+      const detach = async (sourceId?: string) => {
+        await detachForReplacement(tx,ownerId,itemId,target.clearVisualRevision);
+        if (sourceId) await bindOwnSound(tx, ownerId, itemId, sourceId);
+      };
       const source = target.sourceId && (await tx.source.findFirst({ where: { id: target.sourceId, ownerId } }));
       invariant(!target.sourceId || source, 404, "source_not_found", "Источник не найден");
       if (source && source.provider === "local") {
         if (!(source.itemId === itemId && source.id === item.preferredSourceId)) await guard();
         const result = await useLocalSource(tx, ownerId, itemId, source.id, root);
-        await detach();
+        await detach(result.sourceId);
         await supersedeDownloads(tx, ownerId, itemId);
         return result;
       }
@@ -119,7 +122,7 @@ export async function replaceSource(
         try {
           if (saved !== item.preferredSourceId) await guard();
           const result = await useLocalSource(tx, ownerId, itemId, saved, root);
-          await detach();
+          await detach(result.sourceId);
           await supersedeDownloads(tx, ownerId, itemId);
           return result;
         } catch (error) {
@@ -218,10 +221,10 @@ export async function applyLocalSources(
     for (const change of changes) {
       const item = await tx.item.findFirst({
         where: { id: change.itemId, ownerId },
-        select: { preferredSourceId: true, visualRevision: true, visual: { select: { itemId: true } } },
+        select: { preferredSourceId: true, visualRevision: true, visual: { select: { soundSourceId: true } } },
       });
       invariant(item, 404, "item_not_found", `Медиа ${change.itemId} не найдено`);
-      invariant(!item.visual || change.clearVisualRevision !== undefined, 409, "visual_attached",
+      invariant(!item.visual?.soundSourceId || change.clearVisualRevision !== undefined, 409, "visual_attached",
         `У записи ${change.itemId} есть видеоряд. Для снятия и замены укажите clearVisualRevision.`);
       invariant(change.clearVisualRevision === undefined || change.clearVisualRevision === item.visualRevision,
         409, "visual_revision_conflict", `Видеоряд записи ${change.itemId} изменился.`);
@@ -234,10 +237,10 @@ export async function applyLocalSources(
     for (const change of changes) {
       const item = await tx.item.findFirst({
         where: { id: change.itemId, ownerId },
-        select: { visualRevision: true, visual: { select: { itemId: true } } },
+        select: { visualRevision: true, visual: { select: { soundSourceId: true } } },
       });
       invariant(item, 404, "item_not_found", `Медиа ${change.itemId} не найдено`);
-      invariant(!item.visual || change.clearVisualRevision !== undefined, 409, "visual_attached",
+      invariant(!item.visual?.soundSourceId || change.clearVisualRevision !== undefined, 409, "visual_attached",
         `У записи ${change.itemId} есть видеоряд. Для снятия и замены укажите clearVisualRevision.`);
       invariant(change.clearVisualRevision === undefined || change.clearVisualRevision === item.visualRevision,
         409, "visual_revision_conflict", `Видеоряд записи ${change.itemId} изменился.`);
@@ -245,6 +248,7 @@ export async function applyLocalSources(
       invariant(source, 404, "source_not_found", `Локальный источник ${change.sourceId} не найден`);
       const result = await useLocalSource(tx, ownerId, change.itemId, source.id, root);
       await detachForReplacement(tx, ownerId, change.itemId, change.clearVisualRevision);
+      await bindOwnSound(tx, ownerId, change.itemId, result.sourceId);
       await supersedeDownloads(tx, ownerId, change.itemId);
       applied.push(result);
     }

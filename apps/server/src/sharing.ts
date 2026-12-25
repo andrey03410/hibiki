@@ -1,4 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { stat } from "node:fs/promises";
+import { storagePath } from "./media";
 import { itemAudioQuality, parseStoredQuality } from "./media-quality";
 import { Prisma, type ShareLink } from "@prisma/client";
 import type {
@@ -19,11 +21,13 @@ type LinkTarget = { title: string };
 type SaveResult = { id: string; kind: ShareKind };
 type ValidLink = { link: ShareLink; target: LinkTarget; sharedBy: string };
 type CopySource =
-  | { provider: "local"; path: string; sourceId: string; composition: SharedComposition; hash?: undefined }
-  | { provider: "local"; path: string; sourceId: string; hash: string; composition?: undefined }
+  | { provider: "local"; path: string; sourceId: string; composition?: SharedComposition }
   | { provider: "youtube"; externalId: string; sourceId: string };
-/** What a recipient can play from the author's record right now; soundId is absent without a suitable audio track. */
-export type ReceivedSound = { playable: boolean; soundId?: string; duration: number | null; kind: string };
+/**
+ * The author's record behind a received one right now. `open`: some link still gives access;
+ * soundId: an audio track whose file is really on disk; reshare: the author lets it be passed on.
+ */
+export type ReceivedSound = { open: boolean; soundId?: string; reshare?: boolean; duration: number | null; kind: string };
 type AuthorProof = { ownerId: string; issuer: string; subject: string };
 type AuthorAccount = { login: string; kanameIssuer: string | null; kanameSubject: string | null };
 type AuthorProbe = { checkedUntil: number; allowed: boolean; pending?: Promise<boolean> };
@@ -172,10 +176,16 @@ function projectedSources(item: Origin, ref: SharedMediaRef): SourceDto[] {
   });
 }
 
+function soundFile(origin: Origin, key: string) {
+  const file = ownedSources(origin).find(source => sourceKey(source.id) === key)?.file;
+  return origin.visual?.soundFile ?? file;
+}
+
 /** The author's sound under a recipient's clip: the preferred audio track, or the first available one. */
 function projectedSound(origin: Origin, ref: SharedMediaRef): SourceDto | undefined {
   const sources = projectedSources(origin, ref).filter(source => source.provider === "local" && source.status === "available" &&
-    source.hasAudio !== false && (source.mime?.startsWith("audio/") || source.audioStreamUrl));
+    source.hasAudio !== false && (source.mime?.startsWith("audio/") || source.audioStreamUrl) &&
+    !soundFile(origin, source.id)?.path.startsWith("missing/"));
   const preferred = origin.preferredSourceId && sourceKey(origin.preferredSourceId);
   return sources.find(source => source.id === preferred) ?? sources[0];
 }
@@ -184,7 +194,8 @@ function projectedSound(origin: Origin, ref: SharedMediaRef): SourceDto | undefi
 function copyBytes(origin: Origin, ref: SharedMediaRef, ownClip: boolean) {
   const sources = projectedSources(origin, ref).filter(source => source.provider === "local" && source.status !== "unavailable");
   const preferred = origin.preferredSourceId && sourceKey(origin.preferredSourceId);
-  const bytes = (sources.find(source => source.id === preferred) ?? sources[0])?.bytes;
+  // Under an own clip the copy takes exactly the sound the clip plays over.
+  const bytes = (ownClip && projectedSound(origin, ref) || (sources.find(source => source.id === preferred) ?? sources[0]))?.bytes;
   return bytes === undefined ? undefined
     : bytes + (origin.visual && !ownClip ? Number(origin.visual.visualTrack.file.bytes) : 0);
 }
@@ -198,7 +209,7 @@ function projectedItem(slot: Extract<Position, { origin: Origin }>, ref: SharedM
   const audioQuality = itemAudioQuality(sources, sharedPreferred);
   return {
     ...(audioQuality && { audioQuality }),
-    ...(sound ? visualFields(slot.overlay!, mediaBase(ref), sound.id)
+    ...(sound ? visualFields(slot.overlay!, mediaBase(ref), sound.id, "clip")
       : visualFields(origin,mediaBase(ref),origin.visual && sources.length ? sources[0].id : undefined)),
     id, title, originalTitle: title, duration,
     kind: origin.kind === "video" ? "video" : "audio",
@@ -517,8 +528,9 @@ export async function decorateSharedItems(
       ? visualFields({ ownerId: viewerId, visualRevision: item.visualRevision ?? 0, visual: clip }, `/api/items/${encodeURIComponent(item.id)}`, sound.id)
       : !clip && !item.sources.length
         ? visualFields(origin, mediaBase(ref), origin.visual && sources.length ? sources[0].id : undefined) : {};
+    const { clipWithoutSound, ...card } = item;
     return {
-      ...item, ...(audioQuality && { audioQuality }),
+      ...card, ...(clipWithoutSound && !sound && { clipWithoutSound }), ...(audioQuality && { audioQuality }),
       ...(visual && { visual: sound ? visual : { ...visual, shared: true as const } }),
       ...(!item.sources.length && {duration:origin.duration,kind:origin.kind === "video" ? "video" as const : "audio" as const}),
       sources: allSources,
@@ -567,8 +579,8 @@ export class ShareService {
 
   /**
    * Prepares the check of the author's live sound for the viewer's received records. Kaname answers
-   * before the transaction; the returned function reads links and files inside the caller's one.
-   * The inner result is undefined for a record that was not received by a link.
+   * before the transaction; the returned readers use links and files inside the caller's one.
+   * `sound` gives undefined for a record that was not received by a link.
    */
   async receivedSounds(viewerId: string, itemIds: string[]) {
     const tracks = await this.db.sharedTrack.findMany({
@@ -577,20 +589,33 @@ export class ShareService {
     const proofs = await this.verifyAuthors(tracks.map(track => track.originOwnerId));
     return (tx: Tx) => {
       const lookup = new ShareLookup(tx, this.library, proofs);
-      return async (itemId: string): Promise<ReceivedSound | undefined> => {
+      const active = { revokedAt: null, OR: [{ expiresAt: null }, { expiresAt: { gt: lookup.now } }] };
+      /** Who relies on the owner's own copy: it keeps the record shareable without the author. */
+      const savedByOthers = (itemId: string) => tx.sharedTrack.count({
+        where: { originItemId: itemId, originOwnerId: viewerId, grants: { some: { link: active } } },
+      });
+      const isPublished = async (itemId: string) => {
+        for (const link of await tx.shareLink.findMany({ where: { ownerId: viewerId, ...active } }))
+          if (link.kind === "item" ? link.targetId === itemId : (await lookup.members(link))?.has(itemId)) return true;
+        return false;
+      };
+      const sound = async (itemId: string): Promise<ReceivedSound | undefined> => {
         const track = await tx.sharedTrack.findFirst({
           where: { recipientItemId: itemId, recipientId: viewerId }, include: includeGrants,
         });
         if (!track) return;
         const received = await lookup.receivedOrigin(track);
-        if (!received) return { playable: false, duration: null, kind: "audio" };
+        if (!received) return { open: false, duration: null, kind: "audio" };
         const { origin } = received;
-        const ref = { kind: "item" as const, id: itemId };
+        const soundId = projectedSound(origin, { kind: "item", id: itemId })?.id;
+        const file = soundId ? soundFile(origin, soundId) : undefined;
+        const stored = file && await stat(storagePath(this.library.storageRoot, file.path)).catch(() => null);
         return {
-          playable: projectedSources(origin, ref).some(source => source.status !== "unavailable"),
-          soundId: projectedSound(origin, ref)?.id, duration: origin.duration, kind: origin.kind,
+          open: true, reshare: received.canListenInPlaylist, duration: origin.duration, kind: origin.kind,
+          ...(stored?.isFile() && BigInt(stored.size) === file!.bytes && { soundId }),
         };
       };
+      return { sound, savedByOthers, isPublished };
     };
   }
 
@@ -909,12 +934,16 @@ export class ShareService {
     }, await this.authorizeMedia(viewerId, ref));
   }
 
-  async role(viewerId: string, ref: SharedMediaRef, revision: number, role: "sound" | "visual") {
+  async role(viewerId: string, ref: SharedMediaRef, revision: number, role: "sound" | "visual" | "clip") {
     return this.withViewer(viewerId, async lookup => {
       const { origin, overlay } = await this.mediaSlot(lookup,viewerId,ref);
-      // The clip belongs to the curator, the sound under it to the original author.
-      const { ownerId, id } = role === "visual" && overlay || origin;
-      return roleFile(lookup.tx,ownerId,id,revision,role);
+      // The curator's clip has an address of its own: revisions of two owners may coincide.
+      if (role === "clip") {
+        const { ownerId, id } = requireShared(overlay);
+        return roleFile(lookup.tx,ownerId,id,revision,"visual");
+      }
+      requireShared(role === "sound" || !overlay);
+      return roleFile(lookup.tx,origin.ownerId,origin.id,revision,role);
     }, await this.authorizeMedia(viewerId,ref));
   }
 
@@ -930,20 +959,22 @@ export class ShareService {
       const { origin: item, canListenInPlaylist } = await this.received(lookup, viewerId, itemId);
       invariant(canListenInPlaylist, 403, "share_copy_forbidden",
         "Автор разрешил только слушать эту запись. Для копии нужно разрешение делиться дальше в настройках исходной ссылки");
+      const ownClip = await lookup.tx.itemVisual.count({ where: { itemId } });
       if (item.visual) {
         const { signature, duration } = item.visual.visualTrack;
         const sound = await roleFile(lookup.tx,item.ownerId,item.id,item.visualRevision,"sound");
-        const ownClip = await lookup.tx.itemVisual.count({ where: { itemId } });
         return {provider:"local",sourceId:requireShared(item.visual.soundSourceId),path:sound.file.path,composition:{
           sound, revision:item.visualRevision, ...(!ownClip && { picture: { signature, duration,
             visual: await roleFile(lookup.tx,item.ownerId,item.id,item.visualRevision,"visual") } }),
         }};
       }
       const sources = ownedSources(item).filter(source => source.status !== "unavailable");
-      sources.sort((a, b) => Number(b.id === item.preferredSourceId) - Number(a.id === item.preferredSourceId));
+      const underClip = ownClip ? projectedSound(item, { kind: "item", id: itemId })?.id : undefined;
+      const rank = (source: OriginSource) => underClip ? Number(sourceKey(source.id) === underClip) : Number(source.id === item.preferredSourceId);
+      sources.sort((a, b) => rank(b) - rank(a));
       for (const source of sources) {
         if (source.provider === "local" && source.file && !source.file.path.startsWith("missing/"))
-          return { provider: "local", path: source.file.path, sourceId: source.id, hash: source.file.hash };
+          return { provider: "local", path: source.file.path, sourceId: source.id };
       }
       for (const source of sources) {
         const externalId = source.provider === "youtube" && youtubeId(source);

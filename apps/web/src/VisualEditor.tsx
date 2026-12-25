@@ -138,11 +138,11 @@ export function VisualEditor({ item, reload }: { item: ItemDto; reload: () => Pr
     {guard.dialog}
     <h3 id={heading}>Видеоряд</h3>
     <p className="small">Звук · {assignedSound ? sourceName(assignedSound, soundFiles.indexOf(assignedSound)) : "Нужен свой файл со звуком"}</p>
-    <p className="small">Видеоряд · {current.visual ? `${current.visual.shared ? "Клип автора" : "Клип"} · ${formatDuration(current.visual.duration)}` : current.kind === "video" ? "Исходное видео" : "Обложка записи"}</p>
-    {!editing && (soundFiles.length > 0 || current.visual) && <div className="source-replacement-actions">
+    <p className="small">Видеоряд · {current.visual ? `${current.visual.shared ? "Клип автора" : "Клип"} · ${formatDuration(current.visual.duration)}` : current.clipWithoutSound ? "Ваш клип скрыт, пока закрыт звук автора" : current.kind === "video" ? "Исходное видео" : "Обложка записи"}</p>
+    {!editing && (soundFiles.length > 0 || current.visual || current.clipWithoutSound) && <div className="source-replacement-actions">
       <button type="button" className="button subtle" disabled={locked || !soundFiles.length} onClick={() => { setEditing(true); setNotice(""); setReportedStreams([]); setStreamIndex(""); }}>
         {current.visual ? "Заменить клип" : "Добавить клип"}</button>
-      {current.visual && !current.visual.shared && <button type="button" className="button subtle" disabled={locked} onClick={() => void save(true)}>Вернуть оригинал</button>}
+      {(current.clipWithoutSound || (current.visual && !current.visual.shared)) && <button type="button" className="button subtle" disabled={locked} onClick={() => void save(true)}>Вернуть оригинал</button>}
     </div>}
     {editing && <fieldset className="visual-editor-fields" disabled={locked}><legend>Прикрепить видеоряд</legend>
       {soundFiles.length > 1 && <label>Источник звука<select value={soundId || assignedSound?.id} onChange={e => setSoundId(e.target.value)}>

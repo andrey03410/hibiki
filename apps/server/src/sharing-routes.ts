@@ -84,7 +84,7 @@ export function registerSharing(app: FastifyInstance, sharing: ShareService, sto
   });
 
   const registerMedia = (prefix: string, ref: (params: unknown) => SharedMediaRef) => {
-    for (const role of ["sound","visual"] as const) app.route({
+    for (const role of ["sound","visual","clip"] as const) app.route({
       method:["GET","HEAD"], url:prefix + "/" + role + "/:revision",
       async handler(request,reply) {
         sharedResponse(reply);

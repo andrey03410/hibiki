@@ -105,6 +105,8 @@ export interface SourceDto {
 export interface ItemDto {
   audioQuality?: ItemAudioQualityDto;
   visualRevision?: number;
+  /** An own clip whose sound (the author's file of a received record) is closed now. It stays hidden, but can be cleared. */
+  clipWithoutSound?: true;
   /** `shared` marks a clip of the author of a received record; an own clip replaces it for this owner only. */
   visual?: { available?: boolean; shared?: true; streamUrl: string; duration: number; soundSourceId: string; revision: number };
   id: string;

@@ -216,8 +216,8 @@ export class ReplacementActions {
         await tx.sourceProposal.update({ where: { id: proposalId }, data: { status: "confirmed" } });
       });
     } else {
-      const composition = await db.item.findFirstOrThrow({where:{id:itemId,ownerId},select:{visualRevision:true,visual:{select:{itemId:true}}}});
-      invariant(!composition.visual || composition.visualRevision === clearVisualRevision,409,"visual_attached","Сначала подтвердите снятие текущего видеоряда");
+      const composition = await db.item.findFirstOrThrow({where:{id:itemId,ownerId},select:{visualRevision:true,visual:{select:{soundSourceId:true}}}});
+      invariant(!composition.visual?.soundSourceId || composition.visualRevision === clearVisualRevision,409,"visual_attached","Сначала подтвердите снятие текущего видеоряда");
       const claimed = await db.sourceProposal.updateMany({
         where: { id: proposalId, ownerId, itemId, status: "pending" },
         data: { status: "applying" },

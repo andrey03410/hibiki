@@ -100,9 +100,30 @@ export async function cleanupPreviousVisual(tx: Tx, ownerId: string, old: ItemVi
   if (track) await tx.visualTrack.delete({ where: { id: track.id } });
   await retireUnusedFiles(tx, ownerId, [track?.fileId, old.soundFileId]);
 }
+/**
+ * A clip over the author's sound continues over the owner's own file once there is one.
+ * Without `always` only the record's main source counts, an extra file changes nothing.
+ */
+export async function bindOwnSound(tx: Tx, ownerId: string, itemId: string, sourceId: string, always = true) {
+  const visual = await tx.itemVisual.findFirst({
+    where: { itemId, soundSourceId: null, item: { ownerId } }, select: { item: { select: { preferredSourceId: true } } },
+  });
+  if (!visual) return;
+  const main = visual.item.preferredSourceId;
+  if (!always && main && main !== sourceId) return;
+  const source = await tx.source.findFirst({
+    where: { id: sourceId, itemId, ownerId, provider: "local", status: "available",
+      file: { ownerId, hasAudio: { not: false }, OR: [{ kind: "audio" }, { audioViewBytes: { not: null } }] } },
+    select: { id: true },
+  });
+  if (!source) return;
+  await tx.itemVisual.update({ where: { itemId }, data: { soundSourceId: source.id } });
+  await tx.item.update({ where: { id: itemId }, data: { visualRevision: { increment: 1 } } });
+}
 export async function detachForReplacement(tx: Tx, ownerId: string, itemId: string, revision?: number) {
   const old = await tx.itemVisual.findUnique({ where: { itemId } });
-  if (!old && revision === undefined) return;
+  // A clip over the author's sound does not depend on own sources: bindOwnSound moves it instead.
+  if (revision === undefined && (!old || old.soundSourceId === null)) return;
   invariant(
     revision !== undefined,
     409,
@@ -165,7 +186,7 @@ async function soundSource(tx: Tx, ownerId: string, itemId: string, soundId?: st
   if (!sound?.file && receivedSound && (soundId || !candidates.length)) {
     const received = await receivedSound(itemId);
     if (received?.soundId && (!soundId || soundId === received.soundId)) return { id: received.soundId, file: null };
-    if (received && !soundId) throw new HttpError(409, "visual_sound_required", received.playable
+    if (received && !soundId) throw new HttpError(409, "visual_sound_required", received.open
       ? "У автора нет подходящего звука: нужен аудиофайл или MP4 со звуковой дорожкой"
       : "Доступ к общему звуку закрыт. Попросите автора открыть ссылку или добавьте собственный файл");
   }
@@ -309,7 +330,7 @@ export async function setVisual(
   });
   if (replay) return replay;
   const received = await hooks.sharing?.receivedSounds(ownerId, [itemId]);
-  const sound = await db.$transaction(tx => soundSource(tx, ownerId, itemId, input.soundSourceId, received?.(tx)));
+  const sound = await db.$transaction(tx => soundSource(tx, ownerId, itemId, input.soundSourceId, received?.(tx).sound));
   const donor = input.visualSourceId
     ? await ownedDonor(db, ownerId, input.visualSourceId)
     : await db.mediaFile.findFirst({ where: { ownerId, hash: hash!, NOT: { path: { startsWith: "missing/" } } } });
@@ -462,7 +483,7 @@ export async function setVisual(
           await hooks.onPublished?.(tx, replay);
           return replay;
         }
-        const currentSound = await soundSource(tx, ownerId, itemId, input.soundSourceId, receivedNow?.(tx));
+        const currentSound = await soundSource(tx, ownerId, itemId, input.soundSourceId, receivedNow?.(tx).sound);
         invariant(
           currentSound.id === sound.id && currentSound.file?.id === sound.file?.id,
           409,
@@ -586,22 +607,6 @@ export interface SharedComposition {
   /** Absent when the recipient keeps an own clip and copies only the sound. */
   picture?: { visual: Awaited<ReturnType<typeof roleFile>>; signature: string; duration: number };
   revision: number;
-}
-
-/** After a copy the clip over the author's sound continues over the owner's own file. */
-export async function useCopiedSound(tx: Tx, ownerId: string, itemId: string, fileHash: string) {
-  await lockStorage(tx);
-  const visual = await tx.itemVisual.findFirst({ where: { itemId, soundSourceId: null, item: { ownerId } } });
-  if (!visual) return;
-  const sources = await tx.source.findMany({
-    where: { itemId, ownerId, provider: "local", status: "available", file: { ownerId, hasAudio: { not: false } } },
-    include: { file: { select: { hash: true } } },
-  });
-  // A copy that had to be prepared for playback has another hash.
-  const source = sources.find(row => row.file?.hash === fileHash) ?? sources[0];
-  if (!source) return;
-  await tx.itemVisual.update({ where: { itemId }, data: { soundSourceId: source.id } });
-  await tx.item.update({ where: { id: itemId }, data: { visualRevision: { increment: 1 } } });
 }
 
 // Copy exactly the authorized roles. Both files, the recipient's local sound

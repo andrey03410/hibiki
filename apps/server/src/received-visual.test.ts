@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { lstat, writeFile } from "node:fs/promises";
+import { lstat, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import ffmpeg from "ffmpeg-static";
@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ItemDto, JobDto, ShareLinkDto } from "@hibiki/contracts";
 import { createApp } from "./app";
 import { storagePath } from "./media";
+import { deleteSources } from "./source-removal";
 import { testContext, wav } from "./test-utils";
 
 const run = (args: string[]) => promisify(execFile)(String(ffmpeg), ["-v", "error", ...args]);
@@ -242,6 +243,114 @@ describe("own clip over the sound of a received recording", () => {
     expect(response.statusCode).toBe(409);
     expect(response.json()).toMatchObject({ error: { code: "last_source" } });
     expect(await item(curator, id)).toMatchObject({ visualRevision: 1, visual: { soundSourceId: copy.id } });
+  });
+
+  const removeAll = (owner: string, sources: Array<{ itemId: string; sourceId: string }>) =>
+    deleteSources(ctx.db, ctx.root, owner, sources, { sharing: app.sharing });
+
+  it("shows a clip left without sound, lets the owner clear it or continue it over an own file", async () => {
+    const { author, curator, grant, id } = await received();
+    await attach(curator, id, await clip("own.mp4", "red"));
+    expect((await item(curator, id)).clipWithoutSound).toBeUndefined();
+    await app.sharing.revoke(author, grant.id);
+    expect((await item(curator, id)).clipWithoutSound).toBe(true);
+    const path = join(ctx.root, "mine.wav");
+    await writeFile(path, wav(2));
+    await app.library.importLocal(curator, path, { itemId: id });
+    const card = await item(curator, id);
+    expect(card.clipWithoutSound).toBeUndefined();
+    expect(card).toMatchObject({ visualRevision: 2, visual: { soundSourceId: card.sources[0].id }, sources: [{ provider: "local" }] });
+    const link = await app.sharing.create(curator, "item", id);
+    expect((await app.sharing.open(listener, token(link))).items[0].visual).toBeDefined();
+  });
+
+  it("applies an uploaded replacement to a clip over the author's sound without dropping the clip", async () => {
+    const { curator, id } = await received();
+    await attach(curator, id, await clip("own.mp4", "red"));
+    const path = join(ctx.root, "better.wav");
+    await writeFile(path, wav(4));
+    const { attachUploadToItem } = await import("./upload-targets");
+    const result = await attachUploadToItem(ctx.db, ctx.library, ctx.root, curator, path, "none", { itemId: id, makePreferred: true, retirePrevious: false } as never);
+    expect(await item(curator, id)).toMatchObject({ visualRevision: 2, duration: 4, visual: { soundSourceId: result.sourceId } });
+  });
+
+  it("copies the very sound the clip plays over", async () => {
+    const { author, curator, original, id } = await received();
+    const webm = join(ctx.root, "preferred.webm");
+    await run(["-f", "lavfi", "-i", "color=green:s=32x32:d=1", "-f", "lavfi", "-i", "sine=duration=1", "-c:v", "libvpx", "-c:a", "libopus", webm]);
+    await ctx.library.importLocal(author, webm, { itemId: original.id });
+    const preferred = await ctx.db.source.findFirstOrThrow({ where: { itemId: original.id, file: { mime: "video/webm" } } });
+    await ctx.db.item.update({ where: { id: original.id }, data: { preferredSourceId: preferred.id } });
+    await attach(curator, id, await clip("own.mp4", "red"));
+    expect((await item(curator, id)).shared!.copyBytes).toBe(wav(3).length);
+    await app.jobs.create(curator, "shared-copy", { itemId: id });
+    await app.jobs.runOnce();
+    const card = await item(curator, id);
+    const own = card.sources.find(source => !source.shared)!;
+    expect(card.visual!.soundSourceId).toBe(own.id);
+    expect((await get(curator, own.streamUrl!)).rawPayload).toEqual(wav(3));
+  });
+
+  it("keeps the last copy when others saved it, when the owner's link depends on it, or when the author's file is gone", async () => {
+    const { author, curator, original, grant, id, copy } = await copied();
+    const pair = [{ itemId: id, sourceId: copy.id }];
+    const link = await app.sharing.create(curator, "item", id);
+    const saved = await app.sharing.save(listener, token(link));
+    await expect(removeAll(curator, pair)).rejects.toMatchObject({ code: "copy_in_use" });
+    expect((await item(listener, saved.id)).shared!.available).toBe(true);
+    await app.sharing.revoke(curator, link.id);
+    const mix = await playlist(curator, [id]);
+    const published = await app.sharing.create(curator, "playlist", mix.id);
+    await app.sharing.updateLink(author, grant.id, { allowReshare: false });
+    await expect(removeAll(curator, pair)).rejects.toMatchObject({ code: "copy_in_use" });
+    expect((await app.sharing.open(listener, token(published))).positions).toEqual([id]);
+    await app.sharing.updateLink(author, grant.id, { allowReshare: true });
+    const file = await ctx.db.mediaFile.findUniqueOrThrow({ where: { id: original.sources[0].fileId! } });
+    const path = storagePath(ctx.root, file.path);
+    await rename(path, path + ".away");
+    await expect(removeAll(curator, pair)).rejects.toMatchObject({ code: "last_source" });
+    await rename(path + ".away", path);
+    await ctx.db.source.updateMany({ where: { itemId: original.id }, data: { status: "unavailable" } });
+    await ctx.db.source.create({ data: { id: "yt", ownerId: author, itemId: original.id, provider: "youtube", key: "youtube:abcdefghijk", externalId: "abcdefghijk" } });
+    await expect(removeAll(curator, pair)).rejects.toMatchObject({ code: "last_source" });
+    await ctx.db.source.updateMany({ where: { itemId: original.id }, data: { status: "available" } });
+    expect(await removeAll(curator, pair)).toMatchObject({ deleted: 1 });
+  });
+
+  it.each([false, true])("deletes several copies of one record in any order (reversed: %s)", async reversed => {
+    const { curator, id, copy } = await copied();
+    const path = join(ctx.root, "extra.wav");
+    await writeFile(path, wav(1));
+    await ctx.library.importLocal(curator, path, { itemId: id });
+    const extra = (await item(curator, id)).sources.find(source => !source.shared && source.id !== copy.id)!;
+    const refs = [copy.id, extra.id].map(sourceId => ({ itemId: id, sourceId }));
+    expect(await removeAll(curator, reversed ? refs.reverse() : refs)).toMatchObject({ deleted: 2, items: [{ itemId: id, preferredSourceId: null, sharedSound: true }] });
+    expect(await item(curator, id)).toMatchObject({ duration: 3, visual: { revision: 2 }, sources: [{ shared: true }] });
+  });
+
+  it("does not ask Kaname about the author while another own file stays", async () => {
+    const { curator, id, copy } = await copied();
+    const path = join(ctx.root, "extra.wav");
+    await writeFile(path, wav(1));
+    await ctx.library.importLocal(curator, path, { itemId: id });
+    const extra = (await item(curator, id)).sources.find(source => !source.shared && source.id !== copy.id)!;
+    const asked = vi.spyOn(app.sharing, "receivedSounds");
+    expect(await removeAll(curator, [{ itemId: id, sourceId: extra.id }])).toMatchObject({ deleted: 1 });
+    expect(asked).toHaveBeenCalledWith(curator, []);
+  });
+
+  it("never serves two clips under one address", async () => {
+    const { author, curator, original, id } = await received();
+    await attach(author, original.id, await clip("author.mp4", "blue"));
+    const link = await app.sharing.create(curator, "item", id);
+    const visual = async () => (await app.sharing.open(listener, token(link))).items[0].visual!;
+    const before = await visual();
+    await attach(curator, id, await clip("own.mp4", "red"));
+    const after = await visual();
+    expect([before.revision, after.revision]).toEqual([1, 1]);
+    expect(after.streamUrl).not.toBe(before.streamUrl);
+    expect((await get(listener, after.streamUrl)).statusCode).toBe(200);
+    expect((await get(listener, before.streamUrl)).statusCode).toBe(404);
   });
 
   it("treats a shared-sound record with an own YouTube link as borrowed", async () => {

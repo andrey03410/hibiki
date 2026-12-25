@@ -6,7 +6,7 @@ import { rm, stat } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
 import { videoStreams } from "./visual-media";
 import { visualFields, visualSelect } from "./visual-fields";
-import { cleanupPreviousVisual } from "./visuals";
+import { bindOwnSound, cleanupPreviousVisual } from "./visuals";
 import { retireUnusedFiles } from "./file-retirement";
 import { playbackFields } from "./media-playback";
 import { QUALITY_VERSION, itemAudioQuality, parseStoredQuality, qualityData, withOrigin } from "./media-quality";
@@ -79,6 +79,7 @@ export function itemDto(row: IncludedItem): ItemDto {
   const audioQuality = itemAudioQuality(sources, row.preferredSourceId, row.visual?.soundSourceId);
   return {
     ...(audioQuality && { audioQuality }),
+    ...(row.visual?.soundSourceId === null && { clipWithoutSound: true as const }),
     ...visualFields(row, "/api/items/" + row.id, row.sources.find(s => s.id === row.visual?.soundSourceId && s.ownerId === row.ownerId)?.id),
     id: row.id,
     title: row.title,
@@ -551,6 +552,7 @@ export class LibraryService {
               }), 409, "source_changed", "Источник изменился, проверьте файл снова");
               await options.applyReplacement(tx, prior.id);
             }
+            if (options.itemId) await bindOwnSound(tx, ownerId, options.itemId, prior.id, !options.applyReplacement);
             return { item: await this.ownedItem(tx, ownerId, prior.itemId), reused: true };
           });
         }
@@ -736,6 +738,7 @@ export class LibraryService {
           });
         }
         if (options.applyReplacement) await options.applyReplacement(tx, preferredSource.id);
+        if (options.itemId) await bindOwnSound(tx, ownerId, itemId, preferredSource.id, !options.applyReplacement);
         options.signal?.throwIfAborted();
         if (staged.get(media.hash)?.moved) await release(tx, options.uploadReservation);
         if (prepared && staged.get(prepared.media.hash)?.moved) await release(tx, playbackHold);

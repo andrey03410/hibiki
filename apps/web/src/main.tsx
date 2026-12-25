@@ -1457,7 +1457,7 @@ function itemPanels(item: ItemDto, refresh: () => Promise<void>, focusSource: bo
         <SourceReplacement item={item} reload={refresh} localOnly={borrowedOnly} focusSource={focusSource} />
       </React.Suspense>
     </>,
-    visual: borrowedOnly && !item.shared!.available ? <p className="drawer-hint">Доступ к звуку этой записи закрыт, поэтому клип сейчас не изменить.</p>
+    visual: borrowedOnly && !item.shared!.available && !item.clipWithoutSound ? <p className="drawer-hint">Доступ к звуку этой записи закрыт, поэтому клип сейчас не изменить.</p>
       : <React.Suspense fallback={<div role="status" className="loading-inline">Загружаем…</div>}><VisualEditor key={item.id} item={item} reload={refresh} /></React.Suspense>,
     history: <ItemListeningSummary itemId={item.id} />,
   };
