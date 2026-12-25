@@ -328,6 +328,37 @@ describe("own clip over the sound of a received recording", () => {
     expect(await item(curator, id)).toMatchObject({ duration: 3, visual: { revision: 2 }, sources: [{ shared: true }] });
   });
 
+  it.each(["the author's own clip", "a chosen main source"])("deletes the last copy that is the main source because of %s", async reason => {
+    const { author, curator, original, id } = await received();
+    if (reason.includes("author")) await attach(author, original.id, await clip("author.mp4", "blue"));
+    else await attach(curator, id, await clip("own.mp4", "red"));
+    await app.jobs.create(curator, "shared-copy", { itemId: id });
+    await app.jobs.runOnce();
+    const copy = (await item(curator, id)).sources.find(source => !source.shared)!;
+    if (!reason.includes("author")) await ctx.db.item.update({ where: { id }, data: { preferredSourceId: copy.id } });
+    expect((await ctx.db.item.findUniqueOrThrow({ where: { id } })).preferredSourceId).toBe(copy.id);
+    expect(await removeAll(curator, [{ itemId: id, sourceId: copy.id }]))
+      .toMatchObject({ deleted: 1, items: [{ itemId: id, preferredSourceId: null }] });
+    const card = await item(curator, id);
+    expect(card.sources.every(source => source.shared)).toBe(true);
+    expect(card.visual).toBeDefined();
+  });
+
+  it("refuses a new main source that cannot carry the clip, unless the clip is cleared", async () => {
+    const { curator, id } = await received();
+    const video = join(ctx.root, "mine.webm");
+    await run(["-f", "lavfi", "-i", "color=green:s=32x32:d=1", "-f", "lavfi", "-i", "sine=duration=1", "-c:v", "libvpx", "-c:a", "libopus", video]);
+    const donor = await ctx.library.importLocal(curator, video);
+    await attach(curator, id, await clip("own.mp4", "red"));
+    const { replaceSource } = await import("./source-selection");
+    const before = await item(curator, id);
+    const target = { sourceId: donor.item.sources[0].id };
+    await expect(replaceSource(ctx.db, ctx.root, curator, id, target)).rejects.toMatchObject({ code: "visual_attached" });
+    expect(await item(curator, id)).toMatchObject({ duration: before.duration, visual: before.visual });
+    await replaceSource(ctx.db, ctx.root, curator, id, { ...target, clearVisualRevision: before.visualRevision });
+    expect((await item(curator, id)).visual?.shared).toBeUndefined();
+  });
+
   it("does not ask Kaname about the author while another own file stays", async () => {
     const { curator, id, copy } = await copied();
     const path = join(ctx.root, "extra.wav");

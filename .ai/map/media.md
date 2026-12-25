@@ -98,6 +98,14 @@ performance, voice), а `needsClassification` выбирает все непол
 читаются одним запросом на пачку, ответ без полной проекции возможен (`hydrate=false`).
 Повтор id в пакете — `duplicate_item`, одновременные `tagIds` и дельты — `tag_patch`.
 
+## Свои обложки
+
+`covers.ts` ([задача 38](../features/38-clip-over-shared-sound/README.md)): `Item.coverId` и `Playlist.coverId` ссылаются на `Cover`, WebP до 1280 px в БД.
+ID — хеш владельца и байтов, одинаковая картинка хранится один раз, неиспользуемую строку удаляют триггеры `cover_unused_*`.
+Размер входит в `mediaBytes`. Своя обложка важнее картинки любого источника: `itemDto` ставит её адрес в `coverUrl` и в `thumbnail`
+всех источников, `ArtworkService.get` отдаёт её по прежним маршрутам, включая ссылки. У полученной записи обложку получателя
+видит только он. Обложка плейлиста — `/api/playlists/:id/cover`, первая в `coverUrls`. В экспорт не входит. Тесты — `covers.test.ts`.
+
 ## Обложки аудио
 
 `artwork.ts`: авторизованный `/api/items/:id/artwork` извлекает embedded cover

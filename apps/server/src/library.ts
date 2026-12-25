@@ -67,18 +67,21 @@ function ownedItemInclude(ownerId: string) {
 }
 type IncludedItem = Pick<Prisma.ItemGetPayload<object>,
   "id" | "ownerId" | "title" | "originalTitle" | "kind" | "duration" | "favorite" | "preferredSourceId" |
-  "createdAt" | "updatedAt" | "performance" | "voices" | "visualRevision"
+  "createdAt" | "updatedAt" | "performance" | "voices" | "visualRevision" | "coverId"
 > & { visual?: Prisma.ItemVisualGetPayload<{select: typeof visualSelect}> | null; sources: Array<any>; tags: Array<any> };
 type QualityWrite = { id: string; path: string; version: number; data: ReturnType<typeof qualityData> };
 const qualityFileSelect = {
   id: true, ownerId: true, path: true, bytes: true, quality: true, qualityVersion: true, originFileId: true, createdAt: true,
 } as const;
+const itemCoverUrl = (id: string, version?: string) => `/api/items/${encodeURIComponent(id)}/artwork?v=${version}`;
+export const playlistCoverUrl = (id: string, coverId: string) => `/api/playlists/${encodeURIComponent(id)}/cover?v=${coverId}`;
 export function itemDto(row: IncludedItem): ItemDto {
-  const coverVersion = artworkVersion(row.sources);
+  const coverVersion = row.coverId ?? artworkVersion(row.sources);
   const sources = sourceDtos(row, coverVersion);
   const audioQuality = itemAudioQuality(sources, row.preferredSourceId, row.visual?.soundSourceId);
   return {
     ...(audioQuality && { audioQuality }),
+    ...(row.coverId && { coverUrl: itemCoverUrl(row.id, row.coverId) }),
     ...(row.visual?.soundSourceId === null && { clipWithoutSound: true as const }),
     ...visualFields(row, "/api/items/" + row.id, row.sources.find(s => s.id === row.visual?.soundSourceId && s.ownerId === row.ownerId)?.id),
     id: row.id,
@@ -108,8 +111,8 @@ function sourceDtos(row: IncludedItem, coverVersion: ReturnType<typeof artworkVe
       status: source.status,
       reason: source.reason ?? undefined,
       thumbnail:
-        source.provider === "local" && source.file?.kind === "audio"
-          ? `/api/items/${encodeURIComponent(row.id)}/artwork?v=${coverVersion}`
+        row.coverId || (source.provider === "local" && source.file?.kind === "audio")
+          ? itemCoverUrl(row.id, coverVersion)
           : (source.thumbnail ?? undefined),
       fileId: source.fileId ?? undefined,
       mime: source.file?.mime,
@@ -163,10 +166,10 @@ export async function hydrateLibraryItems(tx: Prisma.TransactionClient, ownerId:
 function* playlistCoverCandidates(items: ItemDto[]) {
   for (const item of items) {
     for (const { provider, thumbnail, externalId } of item.sources) {
-      if (provider === "youtube" && thumbnail && externalId && /^[\w-]{11}$/.test(externalId))
-        yield { url: `https://i.ytimg.com/vi/${externalId}/sddefault.jpg` };
-      else if (provider === "local" && thumbnail && thumbnail.split("?")[0] === `/api/items/${encodeURIComponent(item.id)}/artwork`)
+      if (thumbnail && thumbnail.split("?")[0] === `/api/items/${encodeURIComponent(item.id)}/artwork`)
         yield { url: `${thumbnail}${thumbnail.includes("?") ? "&" : "?"}size=cover`, itemId: item.id };
+      else if (provider === "youtube" && thumbnail && externalId && /^[\w-]{11}$/.test(externalId))
+        yield { url: `https://i.ytimg.com/vi/${externalId}/sddefault.jpg` };
     }
   }
 }
@@ -188,6 +191,7 @@ export function playlistDto(row: {
   createdAt: Date;
   updatedAt: Date;
   youtubeLink?: { playlistId: string } | null;
+  coverId?: string | null;
 }): PlaylistDto {
   return {
     id: row.id,
@@ -198,6 +202,7 @@ export function playlistDto(row: {
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     ...(row.youtubeLink ? { youtubeLinked: true } : {}),
+    ...(row.coverId ? { coverUrl: playlistCoverUrl(row.id, row.coverId) } : {}),
   };
 }
 export function jobDto(row: {
@@ -1186,7 +1191,7 @@ export class LibraryService {
     const rows = await tx.$queryRaw<WindowRow[]>`
       WITH window AS MATERIALIZED (
         SELECT i.id, i.ownerId, i.title, i.originalTitle, i.kind, i.duration, i.favorite, i.preferredSourceId,
-          i.createdAt, i.updatedAt, i.performance, i.voices, i.visualRevision, member.key AS position,
+          i.createdAt, i.updatedAt, i.performance, i.voices, i.visualRevision, i.coverId, member.key AS position,
           (v.itemId IS NOT NULL OR t.recipientItemId IS NOT NULL OR EXISTS (
             SELECT 1 FROM Source s WHERE s.itemId = i.id LIMIT 1 OFFSET 1)) AS needsProjection
         FROM json_each(${JSON.stringify(ids)}) member CROSS JOIN Item i ON i.id = member.value AND i.ownerId = ${ownerId}
@@ -1361,7 +1366,8 @@ export class LibraryService {
   private async coverBeyondWindow(tx: Prisma.TransactionClient, ownerId: string, tail: string[]) {
     const candidates = await tx.$queryRaw<{ id: string }[]>`
       SELECT member.value AS id FROM json_each(${JSON.stringify(tail)}) AS member
-      WHERE EXISTS (SELECT 1 FROM Source AS s LEFT JOIN MediaFile AS f ON f.id = s.fileId AND f.ownerId = s.ownerId
+      WHERE EXISTS (SELECT 1 FROM Item AS i WHERE i.id = member.value AND i.ownerId = ${ownerId} AND i.coverId IS NOT NULL)
+      OR EXISTS (SELECT 1 FROM Source AS s LEFT JOIN MediaFile AS f ON f.id = s.fileId AND f.ownerId = s.ownerId
         WHERE s.itemId = member.value AND s.ownerId = ${ownerId} AND (s.fileId IS NULL OR f.id IS NOT NULL)
         AND (s.thumbnail <> '' OR (s.provider = 'local' AND f.kind = 'audio')))
       OR EXISTS (SELECT 1 FROM SharedTrack AS t
@@ -1415,7 +1421,7 @@ export class LibraryService {
   }
   async getPlaylist(ownerId: string, id: string, tx: Prisma.TransactionClient = this.db) {
     const row = await tx.playlist.findFirst({ where: { id, ownerId }, select: {
-      id: true, title: true, description: true, definitionJson: true, revision: true,
+      id: true, title: true, description: true, definitionJson: true, revision: true, coverId: true,
       createdAt: true, updatedAt: true, youtubeLink: { select: { playlistId: true } },
     } });
     invariant(row, 404, "playlist_not_found", "Плейлист не найден");

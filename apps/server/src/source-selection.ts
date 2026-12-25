@@ -190,6 +190,7 @@ export async function replaceSource(
       const sourceId = await attachYoutube(tx, ownerId, itemId, url, verified.preview);
       const duration = verified.preview.duration;
       await tx.item.update({ where: { id: itemId, ownerId }, data: { preferredSourceId: sourceId, duration } });
+      await bindOwnSound(tx, ownerId, itemId, sourceId);
       await supersedeDownloads(tx, ownerId, itemId);
       return { status: "applied", itemId, sourceId, duration };
     });

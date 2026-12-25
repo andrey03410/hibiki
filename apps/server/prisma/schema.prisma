@@ -29,6 +29,7 @@ model User {
   items Item[]
   tags Tag[]
   playlists Playlist[]
+  covers Cover[]
   playlistCountWork PlaylistCountWork?
   jobs Job[]
   setting Setting?
@@ -80,6 +81,8 @@ model Item {
   visual ItemVisual?
   visualOperations VisualOperation[]
   preferredSourceId String?
+  coverId String?
+  cover Cover? @relation(fields: [coverId], references: [id], onDelete: SetNull)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   owner User @relation(fields: [ownerId], references: [id], onDelete: Cascade)
@@ -90,6 +93,7 @@ model Item {
   externalUses ExternalUse[]
   @@index([ownerId, createdAt])
   @@index([ownerId, id])
+  @@index([coverId])
 }
 
 model Source {
@@ -186,6 +190,18 @@ model ItemTag {
   @@id([itemId, tagId])
 }
 
+/// Own cover of records and playlists; id is a hash of the owner and the picture. Unused rows are removed by triggers.
+model Cover {
+  id String @id
+  ownerId String
+  size Int
+  image Bytes
+  createdAt DateTime @default(now())
+  owner User @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  items Item[]
+  playlists Playlist[]
+  @@index([ownerId, size])
+}
 model Playlist {
   id String @id
   ownerId String
@@ -195,6 +211,8 @@ model Playlist {
   manual Boolean @default(false)
   trackCount Int?
   coverUrlsJson String?
+  coverId String?
+  cover Cover? @relation(fields: [coverId], references: [id], onDelete: SetNull)
   queueIdsJson String?
   revision Int @default(1)
   note String?
@@ -204,6 +222,7 @@ model Playlist {
   youtubeLink YoutubeLink?
   youtubeNotices YoutubeNotice[]
   @@index([ownerId])
+  @@index([coverId])
 }
 
 model PlaylistCountWork {

@@ -103,6 +103,7 @@ export async function cleanupPreviousVisual(tx: Tx, ownerId: string, old: ItemVi
 /**
  * A clip over the author's sound continues over the owner's own file once there is one.
  * Without `always` only the record's main source counts, an extra file changes nothing.
+ * A new main source that cannot carry the clip is refused: the clip would keep playing the author's sound.
  */
 export async function bindOwnSound(tx: Tx, ownerId: string, itemId: string, sourceId: string, always = true) {
   const visual = await tx.itemVisual.findFirst({
@@ -116,6 +117,8 @@ export async function bindOwnSound(tx: Tx, ownerId: string, itemId: string, sour
       file: { ownerId, hasAudio: { not: false }, OR: [{ kind: "audio" }, { audioViewBytes: { not: null } }] } },
     select: { id: true },
   });
+  invariant(source || main !== sourceId, 409, "visual_attached",
+    "Клип записи не ляжет на звук этого источника. Для снятия клипа и замены укажите clearVisualRevision с текущей ревизией.");
   if (!source) return;
   await tx.itemVisual.update({ where: { itemId }, data: { soundSourceId: source.id } });
   await tx.item.update({ where: { id: itemId }, data: { visualRevision: { increment: 1 } } });

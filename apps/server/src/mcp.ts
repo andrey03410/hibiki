@@ -8,6 +8,7 @@ import {
 } from "./upload-policy";
 import { checkVisualTarget, existingVisualUpload, visualGrant, type VisualUpload } from "./visual-upload";
 import { clearVisual } from "./visuals";
+import { checkCoverTarget, clearCover, COVER_UPLOAD_BYTES, type CoverTarget } from "./covers";
 import { randomBytes } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -205,6 +206,7 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
         parity: { rule: "Всё, что владелец делает на сайте, доступно через MCP, кроме перечисленных исключений.", exceptions: parityExceptions() },
         usage: "agent_usage показывает журнал своих вызовов по дням: число, ошибки, время и размер пакетов.",
         externalUses: "Другие сервисы экосистемы (например, Douga) используют записи по ссылке, без копий. media_get и media_list view=full показывают externalUses (проекты: сервис, название, ссылка, draft/published), у источника — externalUse, если сервис использует именно этот файл; external_uses_list отдаёт то же по списку записей. Удаление записей и файлов, смена основного источника, назначение и снятие видеоряда сначала отвечают ошибкой external_use со списком error.details.items. Покажите список владельцу (опубликованные первыми) и повторите вызов с acknowledgeExternalUse: true только после его решения; один флаг подтверждает весь пакет. Подтверждённое действие выполняется, даже если в сервисе пропадёт звук. При замене прежний файл, который использует сервис, остаётся в карточке дополнительным источником.",
+        covers: "coverUrl записи или плейлиста — своя обложка; без него показывается картинка из файла, YouTube или записей плейлиста. Сменить — cover_upload_begin, вернуть исходную — cover_clear.",
         visuals: "media_get возвращает visualRevision (для исходной записи 0). media_set_visual готовит видеопоток своего источника в задании job_get, media_visual_upload_begin принимает отдельный файл без новой карточки. Передайте expectedRevision. Статус загрузки — job_get, снятие — media_clear_visual.",
         quality:
           "Источник с локальным файлом содержит quality: container, bitrate (kb/s), audio {codec, format, class, name, label, profile, bitrate, sampleRate, bitDepth (только без потерь), channels} и video {codec, profile, width, height, fps, bitrate}. Подготовленная копия описывает оригинал в quality.origin. audioQuality записи — качество звука, который играет по умолчанию (для копии — оригинала). class: hires (без потерь, >16 бит или >48 кГц), lossless, lossy. media_list: audioQuality=[\"lossy\"|\"flac\"|\"hires.flac\", …] объединяет значения через «или»; sort=quality-desc/quality-asc (без потерь выше, с потерями по битрейту, записи без анализа в конце). Анализ уже загруженных файлов выполняется фоном.",
@@ -455,6 +457,27 @@ export function buildMcp(ownerId: string, s: Services, pages = new McpMediaPages
       await guardExternalUse(s.db, ownerId, { itemIds: [input.itemId] }, input.acknowledgeExternalUse);
       return beginUpload(false, grant);
     });
+  const coverTarget = {
+    itemIds: z.array(id).max(MAX_BATCH_ITEMS).default([]),
+    playlistIds: z.array(id).max(MAX_BATCH_ITEMS).default([]),
+  };
+  tool("cover_upload_begin", "Поменять обложку записей и плейлистов. covers — по элементу на картинку: одна картинка может быть общей для нескольких записей (альбом) и плейлистов. Отправьте JPEG, PNG или WebP до 10 МБ multipart-полем file на uploadUrl, обложка применяется сразу, ответ POST — итог. У записи по ссылке обложка меняется только у вас.",
+    { covers: z.array(z.strictObject(coverTarget)).min(1).max(MAX_BATCH_ITEMS) }, async ({ covers }: { covers: CoverTarget[] }) => {
+      for (const target of covers) await checkCoverTarget(s.db, ownerId, target);
+      sweepGrants();
+      invariant(s.uploadGrants.size + covers.length <= MAX_PENDING_UPLOADS, 429, "upload_limit", "Слишком много ожидающих загрузок");
+      const expires = Date.now() + 15 * 60000;
+      return {
+        method: "POST", field: "file", maxBytes: COVER_UPLOAD_BYTES, expiresAt: new Date(expires).toISOString(),
+        uploads: covers.map(cover => {
+          const key = randomBytes(32).toString("base64url");
+          s.uploadGrants.set(key, { ownerId, expires, archive: false, cover });
+          return { ...cover, uploadUrl: `${process.env.PUBLIC_URL ?? "http://localhost:8790"}/api/uploads/${key}` };
+        }),
+      };
+    });
+  tool("cover_clear", "Убрать свою обложку записей и плейлистов и вернуть исходную: из файла, YouTube или, у плейлиста, из его записей",
+    coverTarget, (target: CoverTarget) => clearCover(s.db, ownerId, target));
   tool(
     "media_upload_begin",
     "Одноразовые multipart-ссылки загрузки аудио/видео. Без files — одна ссылка на новую запись. С files (до 1000) — по ссылке на каждый файл; files[].itemId добавляет файл источником существующей записи (замена на FLAC без временной карточки), makePreferred делает его основным, retirePrevious удаляет прежние локальные файлы записи. Итог — media_upload_status с тем же operationId.",

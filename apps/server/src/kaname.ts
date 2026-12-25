@@ -192,7 +192,8 @@ export async function checkItems(tx: Tx, ownerId: string, count: number, access:
 }
 export async function mediaBytes(tx: Tx, ownerId: string) {
   const files = await tx.mediaFile.aggregate({ where: { ownerId, NOT: { path: { startsWith: "missing/" } } }, _sum: { bytes: true } });
-  return Number(files._sum.bytes ?? 0n);
+  const covers = await tx.cover.aggregate({ where: { ownerId }, _sum: { size: true } });
+  return Number(files._sum.bytes ?? 0n) + (covers._sum.size ?? 0);
 }
 async function heldBytes(tx: Tx, ownerId: string, persistentOnly: boolean) {
   const held = await tx.kanameStorage.aggregate({ where: { ownerId, expiresAt: persistentOnly ? null : undefined }, _sum: { bytes: true } });
@@ -248,6 +249,12 @@ export async function recheckStorage(tx: Tx, ownerId: string, access: Access | n
   const limit = access?.limits.storageBytes;
   if (limit != null) invariant(await mediaBytes(tx,ownerId) + await heldBytes(tx,ownerId,false) <= limit,
     413,"kaname_storage_quota","Изменился доступный объём хранилища");
+}
+/** Refuses bytes written by the caller's own transaction, without a reservation. */
+export async function checkStorage(tx: Tx, ownerId: string, access: Access | null, bytes: number) {
+  const limit = access?.limits.storageBytes;
+  if (limit != null) invariant(await mediaBytes(tx, ownerId) + await heldBytes(tx, ownerId, false) + bytes <= limit,
+    413, "kaname_storage_quota", "Недостаточно места в общем хранилище");
 }
 export async function reserve(db: Db, ownerId: string, bytes: number, access: Access | null,
   id = randomUUID() as string, workPath?: string | string[]) {

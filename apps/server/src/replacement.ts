@@ -13,7 +13,7 @@ import type { Db } from "./db";
 import { HttpError, invariant } from "./errors";
 import type { LibraryService } from "./library";
 import { recoverWriters } from "./storage-writer";
-import { detachForReplacement } from "./visuals";
+import { bindOwnSound, detachForReplacement } from "./visuals";
 import { inspectFile, storagePath } from "./media";
 import { uploadPolicy } from "./upload-policy";
 import { normalizeYoutubeUrl, refreshYoutube, YoutubeProviderError } from "./youtube";
@@ -32,6 +32,7 @@ interface Preview {
 }
 
 export interface StoredPreview extends Preview {
+  kind?: string;
   thumbnail?: string;
 }
 
@@ -213,11 +214,14 @@ export class ReplacementActions {
         await detachForReplacement(tx,ownerId,itemId,clearVisualRevision);
         const sourceId = await attachYoutube(tx, ownerId, itemId, url, preview);
         await tx.item.update({ where: { id: itemId, ownerId }, data: { preferredSourceId: sourceId } });
+        await bindOwnSound(tx, ownerId, itemId, sourceId);
         await tx.sourceProposal.update({ where: { id: proposalId }, data: { status: "confirmed" } });
       });
     } else {
       const composition = await db.item.findFirstOrThrow({where:{id:itemId,ownerId},select:{visualRevision:true,visual:{select:{soundSourceId:true}}}});
-      invariant(!composition.visual?.soundSourceId || composition.visualRevision === clearVisualRevision,409,"visual_attached","Сначала подтвердите снятие текущего видеоряда");
+      // Refused before the staged file is claimed: only an audio file surely takes a clip over the author's sound.
+      const movable = composition.visual?.soundSourceId === null && preview.kind === "audio";
+      invariant(!composition.visual || movable || composition.visualRevision === clearVisualRevision,409,"visual_attached","Сначала подтвердите снятие текущего видеоряда");
       const claimed = await db.sourceProposal.updateMany({
         where: { id: proposalId, ownerId, itemId, status: "pending" },
         data: { status: "applying" },
@@ -351,8 +355,9 @@ export function registerReplacement(app: FastifyInstance, db: Db, actions: Repla
       invariant(stagedPath, 400, "file_required", "Выберите файл");
       const media = await inspectFile(storagePath(storageRoot, stagedPath));
       if (!media.browserCompatible) requireHeavy(request.access);
-      const preview: Preview = {
+      const preview: StoredPreview = {
         title: media.title.trim().slice(0, 500) || basename(stagedPath),
+        kind: media.kind,
         duration: media.duration,
         warnings: media.browserCompatible ? [] : ["При подтверждении Hibiki подготовит копию для воспроизведения."],
         checkedAt: new Date().toISOString(),

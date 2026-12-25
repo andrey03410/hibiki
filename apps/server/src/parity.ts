@@ -60,6 +60,7 @@ export const PARITY: Record<string, ParityEntry> = {
   "DELETE /api/items/:id/visual": tools("media_clear_visual"),
   "POST /api/items/:id/visual/upload": tools("media_visual_upload_begin"),
   "GET /api/items/:id/artwork": exception("stream"),
+  "GET /api/playlists/:id/cover": exception("stream"),
   "GET /api/items/:id/sound/:revision": exception("stream"),
   "GET /api/items/:id/visual/:revision": exception("stream"),
   "GET /files/:id": exception("stream"),

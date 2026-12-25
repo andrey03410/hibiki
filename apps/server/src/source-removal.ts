@@ -90,7 +90,7 @@ async function removeOne(tx: Prisma.TransactionClient, ownerId: string, itemId: 
       "Это оригинал подготовленной копии. Без него запись потеряет исходное качество.");
   }
   let preferredSourceId = source.item.preferredSourceId;
-  if (preferredSourceId === sourceId) {
+  if (preferredSourceId === sourceId && playable.length) {
     // Best remaining sound first: local by quality, then YouTube.
     const next = [...playable].sort((a, b) =>
       Number(b.provider === "local") - Number(a.provider === "local") ||

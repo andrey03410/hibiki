@@ -79,7 +79,7 @@ export type SharedMediaRef =
   | { kind: "item"; id: string };
 
 const originSelect = {
-  visualRevision: true, visual: {select:visualSelect},
+  visualRevision: true, coverId: true, visual: {select:visualSelect},
   id: true,
   ownerId: true,
   title: true,
@@ -149,7 +149,7 @@ function projectedSources(item: Origin, ref: SharedMediaRef): SourceDto[] {
       streamUrl:mediaBase(ref) + "/sound/" + item.visualRevision, mime:virtual ? "audio/mp4" : audio.mime,
       bytes:Number(virtual ? original.audioViewBytes : audio.bytes),
       ...(virtual && original.audioViewStart != null && {playbackHints:{audioStart:Number(original.audioViewStart)}}),
-      thumbnail:original.kind === "audio" ? mediaBase(ref) + "/artwork" : undefined,
+      thumbnail:item.coverId || original.kind === "audio" ? mediaBase(ref) + "/artwork" : undefined,
     }];
   }
   return ownedSources(item).flatMap((source): SourceDto[] => {
@@ -160,7 +160,7 @@ function projectedSources(item: Origin, ref: SharedMediaRef): SourceDto[] {
       const externalId = youtubeId(source);
       return externalId ? [{
         id, status, externalId, provider: "youtube", shared: true,
-        thumbnail: `https://i.ytimg.com/vi/${externalId}/mqdefault.jpg`,
+        thumbnail: item.coverId ? mediaBase(ref) + "/artwork" : `https://i.ytimg.com/vi/${externalId}/mqdefault.jpg`,
       }] : [];
     }
     const base = mediaBase(ref);
@@ -171,7 +171,7 @@ function projectedSources(item: Origin, ref: SharedMediaRef): SourceDto[] {
       mime: file.mime, bytes: Number(file.bytes), hasAudio: file.hasAudio ?? undefined,
       ...playbackFields(file, `${base}/sources/${id}`),
       streamUrl: `${base}/sources/${id}`,
-      thumbnail: file.kind === "audio" ? `${base}/artwork` : undefined,
+      thumbnail: item.coverId || file.kind === "audio" ? `${base}/artwork` : undefined,
     }];
   });
 }
@@ -514,7 +514,8 @@ export async function decorateSharedItems(
     if (!received) return { ...item, shared: { sharedBy: track.sharedBy, available: false } };
     const { origin, sharedBy, canListenInPlaylist } = received;
     const ref = { kind: "item" as const, id: item.id };
-    const sources = projectedSources(origin, ref);
+    // The viewer's own cover replaces the author's one for this viewer only.
+    const sources = projectedSources(origin, ref).map(source => item.coverUrl ? { ...source, thumbnail: item.coverUrl } : source);
     const preferred = origin.preferredSourceId ? sourceKey(origin.preferredSourceId) : undefined;
     const clip = clips.get(item.id);
     const sound = clip?.soundSourceId === null ? projectedSound(origin, ref) : undefined;

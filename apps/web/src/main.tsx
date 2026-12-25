@@ -1790,7 +1790,8 @@ function PlaylistPage({ id, onBrowseTag }: { id: string; onBrowseTag: (id: strin
     observer.observe(sentinel.current);
     return () => observer.disconnect();
   }, [resolved, edit, hasMore, loadingMore, moreError]);
-  const heroCover = resolved?.cover?.url ?? card?.coverUrls?.[0];
+  const ownCover = playlist?.coverUrl && playlist.coverUrl + "&size=cover";
+  const heroCover = ownCover ?? resolved?.cover?.url ?? card?.coverUrls?.[0];
   const heroTint = useCoverTint(heroCover?.startsWith("https://i.ytimg.com/") ? heroCover.replace(/\/(sd|hq|maxres)default\.jpg$/, "/mqdefault.jpg") : heroCover);
   if (notFound)
     return (
@@ -1855,8 +1856,8 @@ function PlaylistPage({ id, onBrowseTag }: { id: string; onBrowseTag: (id: strin
         </Link>
       </PageTop>
       <section className="playlist-detail-hero" style={heroTint ? { "--hero": heroTint } as React.CSSProperties : undefined}>
-        <PlaylistCover title={playlist.title} items={resolved?.items}
-          coverUrls={resolved?.cover?.url ? [resolved.cover.url, ...(card?.coverUrls ?? [])] : card?.coverUrls} large />
+        <PlaylistCover title={playlist.title} items={ownCover ? undefined : resolved?.items}
+          coverUrls={ownCover ? [ownCover, ...(card?.coverUrls ?? [])] : resolved?.cover?.url ? [resolved.cover.url, ...(card?.coverUrls ?? [])] : card?.coverUrls} large />
         <div>
           <span className="eyebrow">
             {playlist.youtubeLinked ? "СВЯЗАН С YOUTUBE" : automatic ? "СОСТАВНОЙ ПЛЕЙЛИСТ" : "ВАШ ПЛЕЙЛИСТ"}

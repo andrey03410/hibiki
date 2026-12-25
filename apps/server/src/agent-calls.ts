@@ -80,7 +80,7 @@ export class AgentCallJournal {
 export function batchSize(args: unknown) {
   if (!args || typeof args !== "object") return 1;
   let size = 0;
-  for (const key of ["changes", "itemIds", "items", "files", "sources", "jobIds", "paths", "add", "remove", "exclude"]) {
+  for (const key of ["changes", "itemIds", "items", "files", "covers", "playlistIds", "sources", "jobIds", "paths", "add", "remove", "exclude"]) {
     const value = (args as Record<string, unknown>)[key];
     if (Array.isArray(value)) size = Math.max(size, value.length);
   }

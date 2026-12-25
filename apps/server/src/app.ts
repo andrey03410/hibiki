@@ -30,6 +30,7 @@ import { exportEstimateSchema } from "./backup-options";
 import { parseZipRange } from "./export-zip";
 import type { Readable } from "node:stream";
 import { artworkQuery, ArtworkService } from "./artwork";
+import { receiveCoverUpload, type CoverTarget } from "./covers";
 import { registerNotes } from "./notes";
 import { browserOnlyOwner, personalAccess, personalOwner } from "./request-access";
 import { registerClassification } from "./classification";
@@ -64,6 +65,7 @@ export interface UploadGrant {
   expires: number;
   archive: boolean;
   visual?: VisualUpload;
+  cover?: CoverTarget;
   streamId?: string;
   /** Existing item the uploaded file joins as a source (media_upload_begin files[].itemId). */
   target?: UploadTarget;
@@ -304,14 +306,14 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
     const options = z.object({ mode: z.enum(["audio", "video"]).optional() }).strict().parse(request.body ?? {});
     return jobs.create(request.user!.id, "shared-copy", { itemId: idOf(request), ...options });
   });
-  app.get("/api/items/:id/artwork", async (request, reply) => {
+  for (const [url, kind] of [["/api/items/:id/artwork", "get"], ["/api/playlists/:id/cover", "playlist"]] as const) app.get(url, async (request, reply) => {
     reply
       .header("cache-control", "private, no-cache")
       .header("vary", "Cookie, Authorization")
       .header("x-content-type-options", "nosniff");
     const { size, v } = artworkQuery.parse(request.query);
     const thumbnail = canRunHeavy(request.access) ? size : undefined;
-    const cover = await artwork.get(request.user!.id, idOf(request), thumbnail);
+    const cover = await artwork[kind](request.user!.id, idOf(request), thumbnail);
     if (v && v === cover.version) reply.header("cache-control", "private, max-age=31536000, immutable");
     if (cover.etag) {
       reply.header("etag", cover.etag);
@@ -506,6 +508,7 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
       });
       invariant(reserved.count === 1, 409, "import_busy", "Загрузка архива уже началась");
     }
+    if (grant.cover) return receiveCoverUpload(request, db, grant.ownerId, grant.cover);
     if (grant.visual) return receiveVisualUpload(request, s, grant.ownerId, grant.visual);
     if (!grant.batchKey) return receiveUpload(request, grant.ownerId, grant.archive, grant.target);
     try {

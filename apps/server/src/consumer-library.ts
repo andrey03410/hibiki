@@ -88,8 +88,8 @@ export async function consumerItems(tx: Tx, ownerId: string, ids: string[]): Pro
         ...(dimension(trackVideo?.width) && { width: trackVideo!.width }),
         ...(dimension(trackVideo?.height) && { height: trackVideo!.height }),
       } : null,
-      // Covers come from own audio files (as on the site); the route answers 404 when a file has none.
-      artworkPath: files.some(file => file.kind === "audio") ? `${CONSUMER_PREFIX}/items/${encodeURIComponent(row.id)}/artwork` : null,
+      // An own cover, or one from own audio files (as on the site); the route answers 404 when a file has none.
+      artworkPath: row.coverId || files.some(file => file.kind === "audio") ? `${CONSUMER_PREFIX}/items/${encodeURIComponent(row.id)}/artwork` : null,
       playable: files.length > 0,
     };
     return [row.id, item] as const;

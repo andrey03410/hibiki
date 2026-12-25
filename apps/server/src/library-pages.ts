@@ -7,7 +7,7 @@ import { z } from "zod";
 import { browserLibrarySearchSchema, playlistDefinitionSchema, type BrowserLibrarySearch, type LibrarySearch, type CompactLibraryOverviewDto, type LibraryDirectoryRow, type LibraryCardOverviewDto, type ItemDto, type LibraryCardDto } from "@hibiki/contracts";
 import type { Db } from "./db";
 import { invariant } from "./errors";
-import { jobDto, type LibraryService } from "./library";
+import { jobDto, playlistCoverUrl, type LibraryService } from "./library";
 import { listTags } from "./taxonomy";
 import { personalOwner } from "./request-access";
 import { LibrarySelections } from "./library-selections";
@@ -57,7 +57,7 @@ async function overview(tx: Tx, ownerId: string, cardsOnly: boolean, current: st
     audioCounts(tx, ownerId, Prisma.sql`i.ownerId = ${ownerId}`),
     tx.playlist.findMany({ where, select: {
       id: true, title: true, description: true, revision: true, manual: true, trackCount: true,
-      coverUrlsJson: cardsOnly, definitionJson: !cardsOnly,
+      coverUrlsJson: cardsOnly, coverId: true, definitionJson: !cardsOnly,
       createdAt: true, updatedAt: true, youtubeLink: { select: { playlistId: true } },
     }, orderBy: { createdAt: "asc" } }),
     tx.job.findMany({ where, orderBy: { createdAt: "desc" }, take: 50 }),
@@ -65,10 +65,14 @@ async function overview(tx: Tx, ownerId: string, cardsOnly: boolean, current: st
   return {
     tags: tags.filter(tag => !tag.archived),
     archivedTagNames: Object.fromEntries(tags.filter(tag => tag.archived).map(tag => [tag.id, tag.name])),
-    playlists: playlists.map(({ createdAt, updatedAt, youtubeLink, definitionJson, coverUrlsJson, ...card }) => ({
+    playlists: playlists.map(({ createdAt, updatedAt, youtubeLink, definitionJson, coverUrlsJson, coverId, ...card }) => ({
       ...card, createdAt: createdAt.toISOString(), updatedAt: updatedAt.toISOString(),
       ...(youtubeLink ? { youtubeLinked: true } : {}),
-      ...(coverUrlsJson ? { coverUrls: publishedCoverUrls(coverUrlsJson) } : {}),
+      ...(coverId ? { coverUrl: playlistCoverUrl(card.id, coverId) } : {}),
+      ...(cardsOnly && (coverId || coverUrlsJson) ? { coverUrls: [
+        ...(coverId ? [playlistCoverUrl(card.id, coverId) + "&size=cover"] : []),
+        ...(coverUrlsJson ? publishedCoverUrls(coverUrlsJson) : []),
+      ] } : {}),
       ...(cardsOnly ? {} : { definition: playlistDefinitionSchema.parse(JSON.parse(definitionJson)) }),
     })), jobs: jobs.map(jobDto), total,
     tagCounts: counts, audioCounts: quality,

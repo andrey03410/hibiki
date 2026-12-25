@@ -103,6 +103,8 @@ export interface SourceDto {
   externalUse?: true;
 }
 export interface ItemDto {
+  /** Own cover set by the owner; without it the cover comes from the file or the video. */
+  coverUrl?: string;
   audioQuality?: ItemAudioQualityDto;
   visualRevision?: number;
   /** An own clip whose sound (the author's file of a received record) is closed now. It stays hidden, but can be cleared. */
@@ -197,6 +199,8 @@ export interface PlaylistDto {
   createdAt: string;
   updatedAt: string;
   youtubeLinked?: boolean;
+  /** Own cover set by the owner; without it the playlist shows covers of its tracks. */
+  coverUrl?: string;
 }
 export interface JobDto {
   id: string;
