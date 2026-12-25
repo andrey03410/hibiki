@@ -718,7 +718,7 @@ const LibraryPage = React.memo(function LibraryPage({ userId, search }: { userId
           <span>Добавить</span>
         </Button>
       </header>}>
-      <SourceTabs {...searchProps} total={total} view={view} onViewChange={changeView} />
+      <SourceTabs {...searchProps} libraryCounts={overview.tagCounts} libraryTotal={overview.total} total={total} view={view} onViewChange={changeView} />
       <SourceTrail {...searchProps} />
       <FacetBar {...searchProps} />
       <ActiveFilters search={filters} onChange={setFilters} catalog={catalog} archivedTagNames={overview.archivedTagNames} />

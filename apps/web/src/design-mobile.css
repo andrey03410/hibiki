@@ -336,7 +336,9 @@
   :root .directory-page .directory-main { padding: 14px 10px 0; }
   :root .directory-page .directory-scroll { padding-bottom: calc(var(--m-bottom) + var(--dock-h) + 20px); }
   .directory-page .directory-title > div:first-child { flex-basis: 90px; } .directory-page .directory-title > div p { display: none; } .directory-page .directory-title .scene-button { width: var(--touch); height: var(--touch); }
-  :root .directory-page :is(.directory-columns, .directory-row) { grid-template-columns: minmax(0, 1fr) 64px 44px 44px; column-gap: 8px; }
+  :root .directory-page :is(.directory-columns, .directory-row) { grid-template-columns: minmax(0, 1fr) clamp(44px, 15vw, 64px) 40px 44px; column-gap: 6px; }
+  .directory-page .directory-name small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .directory-page .directory-name { max-width: 100%; overflow: hidden; }
+  :root .directory-page .directory-filters { flex-wrap: wrap; gap: 8px; } :root .directory-page .directory-search { flex: 1 1 100%; } :root .directory-page .directory-sort { flex: 1; }
   :root .directory-page .directory-columns { display: none; }
   .directory-page .directory-row { min-height: 54px; }
   .directory-page .directory-actions { width: 44px; height: 44px; }
@@ -391,11 +393,12 @@
   .watch-stage:not(:fullscreen, .is-viewport-fullscreen) { height: calc(100svh - env(safe-area-inset-top) - 34px); min-height: 440px; gap: 14px; }
   .watch-show { padding-top: 52px; } .watch-media { padding: 9px; border-radius: 26px; width: min(100%, (100cqh - 52px) * 16 / 9); } .is-audio .watch-media { width: min(100%, 100cqh - 52px); }
   .watch-media > :not(.clip-status), .audio-cover { border-radius: 18px; } .watch-media .composition-clip { inset: 9px; width: calc(100% - 18px); height: calc(100% - 18px); }
-  .watch-controls { padding: 16px 14px 14px; border-radius: 24px; } .watch-title h1 { font-size: 21px; } .watch-title p { flex-wrap: nowrap; overflow: hidden; }
+  .watch-stage { grid-template-columns: minmax(0, 1fr); }
+  .watch-controls { padding: 16px min(14px, 3vw) 14px; border-radius: 24px; } .watch-title h1 { font-size: 21px; } .watch-title p { flex-wrap: nowrap; overflow: hidden; }
   .seek-row { flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-bottom: 8px; font-size: 13.5px; } .seek-row > .gas-range { order: -1; flex: 1 0 100%; }
   .watch-control-row { gap: 4px; } .watch-transport { flex: 1; min-width: 0; justify-content: space-between; gap: 2px; }
-  .watch-controls .icon-button { flex: 0 1 var(--touch); min-width: 38px; }
-  .watch-transport .main-play { width: 62px; height: 62px; margin: 0; order: 2; } .watch-transport > [aria-label="Перемешать"] { order: 0; } .watch-transport > [aria-label="Предыдущая запись"] { order: 1; } .watch-transport > [aria-label="Следующая запись"] { order: 3; } .watch-transport > [aria-label^="Повтор"] { order: 4; }
+  .watch-controls .icon-button { flex: 0 1 var(--touch); min-width: 34px; padding: 0; }
+  .watch-transport .main-play { width: min(62px, 17vw); height: min(62px, 17vw); margin: 0; order: 2; } .watch-transport > [aria-label="Перемешать"] { order: 0; } .watch-transport > [aria-label="Предыдущая запись"] { order: 1; } .watch-transport > [aria-label="Следующая запись"] { order: 3; } .watch-transport > [aria-label^="Повтор"] { order: 4; }
   .watch-transport > .watch-control-divider, .watch-tools > :not(.fullscreen-button) { display: none; }
   .watch-queue { max-height: none; margin-top: 14px; border-radius: 24px; } .watch-queue-list { overflow: visible; } .queue-past > summary { min-height: var(--touch); display: flex; align-items: center; gap: 6px; }
   .queue-drag { display: none !important; } .queue-entry-actions { display: flex; } .queue-entry-actions .icon-button { width: 40px; height: var(--touch); } .queue-entry-actions .icon-button:not(:last-child) { width: 34px; } .watch-queue-footer .button { height: var(--touch); }

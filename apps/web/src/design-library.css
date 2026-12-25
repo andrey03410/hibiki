@@ -85,7 +85,7 @@
 .item-collection .collection-results { display: grid; gap: 5px; }
 .item-collection .collection-results > .collection-entry {
   position: relative; display: grid; align-items: center; height: 66px; padding: 0 8px 0 6px; border: 0; border-radius: 16px; column-gap: 14px;
-  grid-template: "sel cover main path tags q dur tools" 66px / 22px 52px minmax(0, 1.9fr) minmax(0, .8fr) minmax(0, 1.1fr) 92px 48px auto;
+  grid-template: "sel cover main path tags q dur tools" 66px / 22px 52px minmax(0, 1.6fr) minmax(0, .8fr) minmax(0, 1.4fr) 92px 48px auto;
   background: var(--row); box-shadow: var(--edge-soft); transition: background var(--t-fast), box-shadow var(--t);
   content-visibility: auto; contain-intrinsic-size: auto 66px;
 }
@@ -118,7 +118,7 @@
 .entry-status { overflow: hidden; text-overflow: ellipsis; color: var(--deep); } .entry-status.warn, .entry-sub .missing-reasons, .entry-external { color: var(--warn); font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; }
 .entry-source-path { grid-area: path; min-width: 0; display: flex; align-items: center; gap: 5px; overflow: hidden; white-space: nowrap; font-size: 13.5px; color: var(--text-3); } .entry-source-path > span:not(.leaf, .sep) { overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 12px; } .entry-source-path .sep { flex: none; }
 .entry-source-path .leaf { min-width: 0; overflow: hidden; text-overflow: ellipsis; padding: 0; border: 0; background: none; font: inherit; font-size: 14px; color: var(--text-2); } .entry-source-path button.leaf:hover { color: var(--deep); text-decoration: underline; text-underline-offset: 3px; }
-.item-collection .entry-tags { grid-area: tags; display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; min-width: 0; overflow: hidden; } .item-collection .entry-tags .ds-chip { flex: 0 1 auto; min-width: 0; max-width: 140px; } .entry-tags-empty { color: var(--text-4); font-size: 13.5px; }
+.item-collection .entry-tags { grid-area: tags; display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; min-width: 0; overflow: hidden; } .item-collection .entry-tags .ds-chip { flex: 0 1 auto; min-width: 64px; max-width: 140px; } .entry-tags-empty { color: var(--text-4); font-size: 13.5px; }
 .item-collection .entry-tags-more { flex: none; min-height: 0; height: 26px; padding: 0 9px; border: 0; border-radius: 99px; display: inline-grid; place-items: center; background: var(--s2); color: var(--text-2); font: 600 13px var(--font); } .item-collection .entry-tags-more:hover { background: var(--solid); }
 .item-collection .entry-performance { flex: none; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 9px; color: var(--g-performance); background: var(--s2); }
 .entry-quality { grid-area: q; min-width: 0; display: flex; justify-content: flex-end; } .entry-duration { grid-area: dur; text-align: right; color: var(--text-2); font-size: 14px; }

@@ -122,10 +122,12 @@ export function LibrarySearchBox({ search, onChange, catalog, counts }: SearchPr
 
 /* ---------------- source tabs, breadcrumbs ---------------- */
 
-export function SourceTabs({ search, onChange, catalog, counts, total, view, onViewChange }: SearchProps & {
-  total: number; view: LibraryView; onViewChange: (view: LibraryView) => void;
+export function SourceTabs({ search, onChange, catalog, counts, libraryCounts, libraryTotal, total, view, onViewChange }: SearchProps & {
+  /** Counts of the whole library: tabs keep their order and width while the search narrows. */
+  libraryCounts: Counts; libraryTotal: number; total: number; view: LibraryView; onViewChange: (view: LibraryView) => void;
 }) {
-  const roots = sourceChildren(catalog, "", counts);
+  const roots = sourceChildren(catalog, "", libraryCounts);
+  const width = (count: number | undefined) => ({ minWidth: `${(count ?? 0).toLocaleString("ru").length}ch` });
   const source = currentSource(search, catalog);
   const root = source ? sourceTrail(catalog, source.id)[0] : undefined;
   const strip = useGlide<HTMLDivElement>('[aria-selected="true"]');
@@ -133,12 +135,12 @@ export function SourceTabs({ search, onChange, catalog, counts, total, view, onV
     <div ref={strip} className="lib-tabs-scroll" role="tablist" aria-label="Источник">
       <span className="ds-glide" aria-hidden="true" />
       <button type="button" role="tab" aria-selected={!root} className="lib-tab" onClick={() => onChange(current => withSource(current, catalog, undefined))}>
-        <Layers size={15} />Всё{!root && <span className="n num">{total.toLocaleString("ru")}</span>}
+        <Layers size={15} />Всё{!root && <span className="n num" style={width(libraryTotal)}>{total.toLocaleString("ru")}</span>}
       </button>
       {roots.map(tag => <button key={tag.id} type="button" role="tab" aria-selected={root?.id === tag.id}
         className={`lib-tab ${counts && !counts[tag.id] ? "zero" : ""}`} style={{ "--c": tagColor(tag) } as React.CSSProperties}
         onClick={() => onChange(current => withSource(current, catalog, root?.id === tag.id && source?.id === tag.id ? undefined : tag.id))}>
-        {tag.name}<span className="n num">{(counts?.[tag.id] ?? 0).toLocaleString("ru")}</span>
+        {tag.name}<span className="n num" style={width(libraryCounts?.[tag.id])}>{(counts?.[tag.id] ?? 0).toLocaleString("ru")}</span>
       </button>)}
     </div>
     <Segmented label="Вид медиатеки" value={view} onChange={onViewChange} options={[

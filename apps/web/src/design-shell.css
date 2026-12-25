@@ -7,7 +7,9 @@ button, a, input, textarea, select { -webkit-tap-highlight-color: transparent; }
 a { text-decoration: none; }
 h1, h2, h3, p { margin: 0; }
 input, select, textarea { min-width: 0; padding: 9px 13px; }
+/* a chevron of two gradients: the native arrow sticks to the very edge */
 select { cursor: pointer; }
+:is(.modal, .settings-card, .drawer, .ds-pop, .slab) select:not(.directory-sort select) { appearance: none; padding-right: 34px; background-image: linear-gradient(45deg, transparent 50%, var(--text-3) 50%), linear-gradient(135deg, var(--text-3) 50%, transparent 50%) !important; background-repeat: no-repeat !important; background-size: 5px 5px !important; background-position: right 18px center, right 13px center !important; }
 textarea { resize: vertical; min-height: 80px; }
 .button { display: inline-flex; align-items: center; justify-content: center; }
 .button > svg, .icon-button > svg { flex: none; }
@@ -171,7 +173,7 @@ textarea { resize: vertical; min-height: 80px; }
 /* ---------- dialogs ---------- */
 .modal { width: min(600px, calc(100% - 24px)); max-width: none; max-height: min(860px, calc(100dvh - 40px)); padding: 24px 26px; overflow: auto; overscroll-behavior: contain; }
 .modal.wide { width: min(1080px, calc(100% - 24px)); }
-.modal-heading { display: flex; align-items: flex-start; gap: 14px; margin-bottom: 18px; } .modal-heading > div { flex: 1; min-width: 0; } .modal-heading p { margin-top: 5px; } .modal-heading .icon-button { margin: -6px -8px 0 0; }
+.modal-heading { display: flex; align-items: flex-start; gap: 14px; margin-bottom: 18px; } .modal-heading > :first-child { flex: 1; min-width: 0; } .modal-heading p { margin-top: 5px; } .modal-heading .icon-button { margin: -6px -8px 0 0; }
 .modal-actions, .queue-playlist-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 10px; margin-top: 22px; }
 
 /* ---------- sign-in, loading ---------- */

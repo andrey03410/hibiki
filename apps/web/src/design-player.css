@@ -71,5 +71,12 @@
 .watch-stage.is-youtube:is(:fullscreen, .is-viewport-fullscreen) .watch-controls { position: relative; width: 100%; padding-top: 14px; background: var(--stage); }
 .watch-stage.is-youtube:is(:fullscreen, .is-viewport-fullscreen).is-controls-idle:not(:has(.watch-controls :focus-visible)) .watch-controls { height: 20px; padding: 0; overflow: hidden; translate: none; }
 @media (max-width: 1240px) { .watch-layout { grid-template-columns: minmax(0, 1fr) 300px; } .watch-tools .volume-gas { width: 80px; } }
-@media (min-height: 1000px) and (min-width: 1300px) { .watch-shortcuts { display: block; position: absolute; right: 28px; top: 24px; } .watch-stage { grid-template-rows: minmax(0, 1fr) auto; } }
+@media (min-height: 1000px) and (min-width: 1700px) { .watch-stage:not(:fullscreen, .is-viewport-fullscreen) .watch-shortcuts { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 16px; font-size: 14px; color: var(--text-3); } .watch-stage { grid-template-rows: minmax(0, 1fr) auto; } }
 @media (max-width: 960px) { .watch-player { height: auto; } .watch-layout { grid-template-columns: minmax(0, 1fr); height: auto; } .watch-stage:not(:fullscreen, .is-viewport-fullscreen) { height: calc(100dvh - 24px); min-height: 560px; } .watch-queue { max-height: 80vh; margin-bottom: 12px; } }
+/* phone held sideways: the picture on the left, controls on the right */
+@media (max-height: 500px) and (pointer: coarse) and (orientation: landscape) {
+  .watch-player .watch-stage:not(:fullscreen, .is-viewport-fullscreen) { grid-template: minmax(0, 1fr) / minmax(0, 1fr) minmax(0, 1fr); align-items: center; height: calc(100svh - 20px); min-height: 0; }
+  .watch-player .watch-stage:not(:fullscreen, .is-viewport-fullscreen) .watch-show { height: 100%; padding: 0 0 0 52px; }
+  .watch-player .watch-stage:not(:fullscreen, .is-viewport-fullscreen) .watch-media { width: min(100%, 100cqh * 16 / 9); }
+  .watch-player .is-audio:not(:fullscreen, .is-viewport-fullscreen) .watch-media { width: min(100%, 100cqh); }
+}

@@ -2139,6 +2139,7 @@ export function PlayerProvider({
                         onClick={() => patch({ repeat: settings.repeat === "off" ? "all" : settings.repeat === "all" ? "one" : "off" })}
                       >{settings.repeat === "one" ? <Repeat1 size={18} /> : <Repeat size={18} />}</button>
                     </div>
+                    <p className="watch-shortcuts" aria-label="Клавиши"><span><kbd>K</kbd> пауза</span><span><kbd>← →</kbd> 5 с</span><span><kbd>J L</kbd> 10 с</span><span><kbd>↑ ↓</kbd> громкость</span><span><kbd>F</kbd> полный экран</span></p>
                     <div className="watch-tools">
                       <PlaybackVolume volume={settings.volume} onMute={toggleMute} onVolume={setVolume} />
                       <span className="watch-control-divider" />
@@ -2153,7 +2154,6 @@ export function PlayerProvider({
                   )}
                 </div>
               </div>
-              <p className="watch-shortcuts"><kbd>K</kbd> пауза <span>·</span> <kbd>← →</kbd> 5 с <span>·</span> <kbd>J L</kbd> 10 с <span>·</span> <kbd>0–9</kbd> позиция <span>·</span> <kbd>↑ ↓</kbd> громкость <span>·</span> <kbd>F</kbd> полный экран</p>
             </div>
             <aside className="watch-queue" aria-label="Очередь воспроизведения">
               <div className="watch-queue-heading"><h2>Очередь</h2><span>{!queueEditable && "Загружено: "}{settings.queue.length} {mediaWord(settings.queue.length)}</span></div>

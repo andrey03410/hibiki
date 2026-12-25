@@ -199,13 +199,24 @@ describe("library search", () => {
     const html = renderToStaticMarkup(createElement("div", null,
       createElement(ActiveFilters, { search: value, catalog, onChange: () => {} }),
       createElement(ResultsBar, { search: value, total: 3, loading: false, onChange: () => {}, onPlay: () => {} }),
-      createElement(SourceTabs, { search: value, catalog, counts: {}, total: 3, view: "cards", onViewChange: () => {}, onChange: () => {} })));
+      createElement(SourceTabs, { search: value, catalog, counts: {}, libraryCounts: {}, libraryTotal: 3, total: 3, view: "cards", onViewChange: () => {}, onChange: () => {} })));
     expect(html).toContain('aria-label="Снять фильтр «YouTube»"');
     expect(html).toContain('aria-label="Снять фильтр «Видео»"');
     expect(html).toContain('aria-label="Убрать «Саундтрек»"');
     expect(html).toMatch(/<b class="num">3<\/b> записи/);
     expect(html).toMatch(/title="Карточки" aria-pressed="true"/);
     expect(html).toContain("Сбросить");
+  });
+
+  it("keeps the order and the width of source tabs while the search narrows", () => {
+    const sources = [{ id: "game", name: "Игра" }, { id: "anime", name: "Аниме" }].map(source => ({ ...tag, ...source, group: "source" as const, parentIds: [] }));
+    const tabs = (counts: Record<string, number>) => renderToStaticMarkup(createElement(SourceTabs, {
+      search: defaultLibrarySearch, catalog: new TagCatalog(sources), counts, libraryCounts: { game: 75, anime: 59 }, libraryTotal: 212,
+      total: 3, view: "list", onViewChange: () => {}, onChange: () => {},
+    }));
+    const shape = (html: string) => [...html.matchAll(/(Игра|Аниме)<span[^>]*style="([^"]+)"/g)].map(match => match.slice(1));
+    expect(shape(tabs({ game: 1, anime: 3 }))).toEqual([["Игра", "min-width:2ch"], ["Аниме", "min-width:2ch"]]);
+    expect(shape(tabs({ game: 1, anime: 3 }))).toEqual(shape(tabs({ game: 75, anime: 59 })));
   });
 
   it("offers one direct playback action for a filtered collection", () => {
