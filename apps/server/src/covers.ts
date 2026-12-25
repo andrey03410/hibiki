@@ -137,6 +137,15 @@ async function boundedBody(response: Response) {
   return Buffer.concat(chunks);
 }
 
+/** Width from the frame header. */
+function jpegWidth(bytes: Buffer) {
+  for (let at = 2; at + 9 < bytes.length && bytes[at] === 0xff; at += 2 + bytes.readUInt16BE(at + 2)) {
+    const marker = bytes[at + 1]!;
+    if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) return bytes.readUInt16BE(at + 7);
+  }
+  return 0;
+}
+
 /** The host is fixed and the id is checked, so an agent cannot point the server anywhere else. */
 async function youtubePicture(externalId: string): Promise<Shown> {
   let url = "";
@@ -148,8 +157,10 @@ async function youtubePicture(externalId: string): Promise<Shown> {
         await response.body?.cancel();
         continue;
       }
-      const bytes = await boundedBody(response), mime = bytes && imageMime(bytes);
-      if (mime) return { source: "youtube", url, picture: { mime, bytes } };
+      const bytes = await boundedBody(response);
+      // An unavailable size can come as a grey 120 px placeholder with status 200; the site skips it too.
+      if (bytes && imageMime(bytes) === "image/jpeg" && jpegWidth(bytes) > 120)
+        return { source: "youtube", url, picture: { mime: "image/jpeg", bytes } };
     } catch { /* The next size, then the address without a picture. */ }
   }
   return { source: "youtube", url, note: "YouTube не отдал картинку" };

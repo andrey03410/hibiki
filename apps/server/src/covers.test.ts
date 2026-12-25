@@ -207,8 +207,8 @@ describe("own covers through MCP", () => {
   }
 
   it("shows the current cover of records with its origin, in the order of the request", async () => {
-    const asked = youtubePictures(url => url.includes("sddefault") ? new Response("no", { status: 404 }) : new Response(new Uint8Array(jpeg)));
-    const jpeg = await picture("yellow", "480x360", "yt.jpg");
+    const jpeg = await picture("yellow", "480x360", "yt.jpg"), placeholder = await picture("gray", "120x90", "gray.jpg");
+    const asked = youtubePictures(url => new Response(new Uint8Array(url.includes("sddefault") ? placeholder : jpeg)));
     const own = await youtube(ctx.userId, "aaaaaaaaaaa"), video = await youtube(ctx.userId, "bbbbbbbbbbb");
     const tagged = await song("tagged", await picture("green", "800x800")), bare = await song("bare");
     await change({ itemIds: [own.id] }, await picture("red"));
