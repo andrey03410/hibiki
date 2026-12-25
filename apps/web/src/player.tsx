@@ -705,7 +705,8 @@ export function PlayerProvider({
       if (native.current?.seeking) history.seekWaiting();
       else history.waiting(false);
       playbackMark("audio-wait", { ahead: delivery.bufferedAhead() });
-    } else if (feedback.snapshot() === "idle") history.endWait();
+    } else if (feedback.snapshot() === "playing") history.endSeekWait();
+    else if (feedback.snapshot() === "idle") history.endWait();
   }), [feedback, history, delivery]);
   useEffect(() => { if (phase === "playing" && videoKey) setArmedVideoKey(videoKey); }, [phase, videoKey]);
   useEffect(() => { if (phase === "playing") firstSound.current?.(); }, [phase, sourceKey]);

@@ -166,12 +166,14 @@ export function createListeningTracker(
       snapshot(current, "playing");
   }
 
+  function endSeekWait(at = now()) {
+    if (current?.seekAt === undefined) return;
+    current.seekMs += at - current.seekAt;
+    current.seekAt = undefined;
+  }
   function endWait(at = now()) {
     requestedAt = undefined;
-    if (current?.seekAt !== undefined) {
-      current.seekMs += at - current.seekAt;
-      current.seekAt = undefined;
-    }
+    endSeekWait(at);
     if (current?.stalledAt === undefined) return;
     current.stallMs += at - current.stalledAt;
     current.stalledAt = undefined;
@@ -186,10 +188,14 @@ export function createListeningTracker(
       }
     },
     endWait,
-    /** The listener moved the position and playback waits for data there. */
+    /** The position moved and playback waits for data there. Before the first sound it is a part of the start. */
     seekWaiting() {
-      if (current && current.stalledAt === undefined) current.seekAt ??= now();
+      if (!selected || preference?.enabled === false) return;
+      if (!current) requestedAt ??= now();
+      else if (current.stalledAt === undefined) current.seekAt ??= now();
     },
+    /** Sound is back. A held slider keeps the attempt itself paused, so its `playing` comes later. */
+    endSeekWait,
     /** MIME type of the source chosen for the selected item. */
     describe(mime: string | undefined) { format = mime; },
     /** Also counts requests repeated before the first sound. */

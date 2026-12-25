@@ -36,6 +36,8 @@ describe("tab-local audio delivery", () => {
       streamUrl: "/files/id", mime: "audio/ogg", bytes: size, playbackHints: {audioStart: 0} }, 180)!;
     // Chromium reads the last Ogg page (up to 65307 bytes) for the duration before it plays.
     expect(ogg.tailStart).toBe(size - 65_307);
+    // A shorter start leaves room on a slow link for the end, which playback also waits for.
+    expect(ogg.prefix).toBe(Math.ceil(3 * size / 180));
     const requested: string[] = [];
     const never = new AudioDelivery((_url, init) => {
       requested.push(new Headers(init.headers).get("Range")!);

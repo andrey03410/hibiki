@@ -56,6 +56,31 @@ describe("listening attempt tracker", () => {
     expect(sent.at(-1)).toMatchObject({ stalls: 0, stallMs: 0, seekMs: 2500 });
   });
 
+  it("closes a seek wait when sound returns before the slider is released", () => {
+    const { tracker, sent, tick } = fixture();
+    tracker.select(track);
+    tracker.playing(0, 100);
+    tick(1);
+    tracker.seekWaiting();
+    tick(0.2);
+    // Sound plays while the thumb is still held, so the attempt itself stays paused.
+    tracker.endSeekWait();
+    tick(5);
+    tracker.playing(40, 100);
+    tracker.finish("manual");
+    expect(sent.at(-1)).toMatchObject({ seekMs: 200 });
+  });
+
+  it("measures the start when playback waits at a saved position", () => {
+    const { tracker, sent, tick } = fixture();
+    tracker.select(track);
+    tracker.seekWaiting();
+    tick(3);
+    tracker.endSeekWait();
+    tracker.playing(60, 100);
+    expect(sent[0]).toMatchObject({ startMs: 3000, seekMs: 0 });
+  });
+
   it("keeps retries before the first sound and the formats of a switch", () => {
     const { tracker, sent } = fixture();
     tracker.select(track);

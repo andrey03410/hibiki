@@ -11,6 +11,8 @@ const FLAC_PREFIX_BUDGET = 8 * MiB;
 const NEXT_SECONDS = 25;
 // The last Ogg page holds the duration. The decoder reads up to one maximum page before it plays.
 const OGG_LAST_PAGE = 65_307;
+// The start and the end of an Ogg file share the link, and playback needs both.
+const OGG_START_SECONDS = 3;
 const PAGE = 64 * 1024;
 const CHROME_PAGE = 32 * 1024;
 const WEBKIT_PAGE = 16 * 1024;
@@ -50,7 +52,8 @@ export function ownedAudioFile(source?: SourceDto, duration?: number | null): Au
   if (size > MAX_RETAINED && tailStart !== undefined && size - tailStart > LARGE_FILE_TAIL_BUDGET) return;
   return { url: path, size, mime: source.mime, duration, shared: source.shared,
     audioStart, tailStart, prefix: prefixBytes(size, audioStart ?? 0, duration, tailStart ? size - tailStart : 0,
-      source.mime === "audio/flac" ? FLAC_PREFIX_BUDGET : INDEX_BUDGET) };
+      source.mime === "audio/flac" ? FLAC_PREFIX_BUDGET : INDEX_BUDGET,
+      source.mime === "audio/ogg" && tailStart ? OGG_START_SECONDS : 10) };
 }
 
 // Older library entries can lack hints until the worker has indexed their headers.
