@@ -30,6 +30,44 @@ describe("tab-local audio delivery", () => {
     expect(ownedAudioFile(source, 260)?.prefix).toBe(8_066_354);
     expect(ownedAudioFile({...source, bytes: 256 * 1024 ** 2 + 1}, 260)).toBeUndefined();
   });
+  it("requests the end of an Ogg file together with its start", async () => {
+    const size = 7_000_000;
+    const ogg = ownedAudioFile({ id: "s", provider: "local", status: "available",
+      streamUrl: "/files/id", mime: "audio/ogg", bytes: size, playbackHints: {audioStart: 0} }, 180)!;
+    // Chromium reads the last Ogg page (up to 65307 bytes) for the duration before it plays.
+    expect(ogg.tailStart).toBe(size - 65_307);
+    // A shorter start leaves room on a slow link for the end, which playback also waits for.
+    expect(ogg.prefix).toBe(Math.ceil(3 * size / 180));
+    const requested: string[] = [];
+    const never = new AudioDelivery((_url, init) => {
+      requested.push(new Headers(init.headers).get("Range")!);
+      return new Promise(() => {});
+    });
+    never.select(ogg, "ogg");
+    void never.start().catch(() => {});
+    const tail = Math.floor((size - 65_307) / 32_768) * 32_768;
+    expect(requested.sort()).toEqual([`bytes=0-${ogg.prefix - 1}`, `bytes=${tail}-${size - 1}`].sort());
+    never.clear();
+  });
+  it("keeps one request for a short Ogg file", () => {
+    const short = ownedAudioFile({ id: "s", provider: "local", status: "available",
+      streamUrl: "/files/id", mime: "audio/ogg", bytes: 120_000, playbackHints: {audioStart: 0} }, 3)!;
+    expect(short.tailStart).toBeUndefined();
+  });
+  it("reports a repeated request of the selected track", async () => {
+    const server = origin();
+    let failures = 1;
+    const delivery = new AudioDelivery(async (url, init) => {
+      if (failures-- > 0) throw new Error("reset");
+      return server.fetcher(url, init);
+    });
+    const retried = vi.fn();
+    delivery.onRetry = retried;
+    delivery.select(file("song"), "song");
+    await delivery.start();
+    expect(retried).toHaveBeenCalledOnce();
+    delivery.clear();
+  });
   it("prepares more than the startup prefix when the queue can use spare bandwidth", async () => {
     const server = origin();
     const delivery = new AudioDelivery(server.fetcher);

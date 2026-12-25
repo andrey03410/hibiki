@@ -90,7 +90,7 @@ export function registerSharing(app: FastifyInstance, sharing: ShareService, sto
         sharedResponse(reply);
         const {revision} = z.object({revision:z.coerce.number().int().nonnegative()}).parse(request.params);
         const {file,view} = await sharing.role(request.user!.id,ref(request.params),revision,role);
-        return sendMediaFile(request,reply,storagePath(storageRoot,file.path),file,view,role + "-" + revision);
+        return sendMediaFile(sharing.db, request,reply,storagePath(storageRoot,file.path),file,view,role + "-" + revision);
       },
     });
     for (const audio of [false, true]) {
@@ -101,7 +101,7 @@ export function registerSharing(app: FastifyInstance, sharing: ShareService, sto
           sharedResponse(reply);
           const key = sourceParam.parse(request.params).source;
           const file = await sharing.file(request.user!.id, ref(request.params), key);
-          return sendMediaFile(request, reply, storagePath(storageRoot, file.path), file, audio, key);
+          return sendMediaFile(sharing.db, request, reply, storagePath(storageRoot, file.path), file, audio, key);
         },
       });
     }

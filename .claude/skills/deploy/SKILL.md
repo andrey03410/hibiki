@@ -69,6 +69,24 @@ handle /mcp {
 принял тело и закрыл соединение, Caddy вернул ошибку клиенту после одной
 попытки. [Документация Caddy о повторах](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#load-balancing)
 
+### Очередь отправки
+
+В `compose.yaml` на сервере у сервиса `caddy` заданы обе настройки (задача 37):
+
+```yaml
+environment:
+  GODEBUG: multipathtcp=0
+sysctls:
+  net.ipv4.tcp_notsent_lowat: 131072
+```
+
+Без них фоновая догрузка ставит в сокет до 4 МБ, и новый трек ждёт до секунды и дольше.
+Go открывает слушатели с MPTCP, а на ядре 6.8 лимит на их соединения не действует, поэтому
+нужны оба параметра. Проверка во время догрузки: `notsent` в выводе
+`nsenter -t <pid caddy> -n ss -tin '( sport = :8443 )'` не превышает 131072.
+Пересоздание — `docker compose --env-file images.env up -d --no-deps --pull never caddy`
+под `.release.lock`; все сайты недоступны около 4 секунд.
+
 ## Сервисы-потребители и `/internal`
 
 С задачи 31 Douga читает медиатеку по `http://hibiki:8790/internal/consumer/v1` с ключом `CONSUMER_DOUGA_TOKEN` (выдаёт `python3 /srv/kaname/link_sites.py douga hibiki`, переносит `enable-site.py hibiki --activate`). Снаружи маршруты `/internal/*` не нужны: в блоке Hibiki на порту 8443 (и в блоке Douga на 8444) закрой их перед `handle /mcp`.

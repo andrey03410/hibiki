@@ -37,6 +37,7 @@ export function registerVisuals(app: FastifyInstance, root: string) {
         const { file, view } = await roleFile(db, request.user!.id, id, revision, role);
         reply.header("cache-control", "private, no-store").header("vary", "Cookie, Authorization");
         return sendMediaFile(
+          db,
           request,
           reply,
           storagePath(root, file.path),

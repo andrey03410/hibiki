@@ -39,6 +39,70 @@ describe("listening attempt tracker", () => {
     expect(sent.at(-1)).toMatchObject({ startMs: 450, stalls: 1, stallMs: 1500 });
   });
 
+  it("records waits after a seek apart from network stalls", () => {
+    const { tracker, sent, tick } = fixture();
+    tracker.select(track);
+    tracker.playing(0, 100);
+    tick(5);
+    tracker.seekWaiting();
+    tracker.waiting();
+    tick(2);
+    tracker.playing(60, 100);
+    tick(1);
+    tracker.seekWaiting();
+    tick(0.5);
+    tracker.endWait();
+    tracker.finish("manual");
+    expect(sent.at(-1)).toMatchObject({ stalls: 0, stallMs: 0, seekMs: 2500 });
+  });
+
+  it("closes a seek wait when sound returns before the slider is released", () => {
+    const { tracker, sent, tick } = fixture();
+    tracker.select(track);
+    tracker.playing(0, 100);
+    tick(1);
+    tracker.seekWaiting();
+    tick(0.2);
+    // Sound plays while the thumb is still held, so the attempt itself stays paused.
+    tracker.endSeekWait();
+    tick(5);
+    tracker.playing(40, 100);
+    tracker.finish("manual");
+    expect(sent.at(-1)).toMatchObject({ seekMs: 200 });
+  });
+
+  it("measures the start when playback waits at a saved position", () => {
+    const { tracker, sent, tick } = fixture();
+    tracker.select(track);
+    tracker.seekWaiting();
+    tick(3);
+    tracker.endSeekWait();
+    tracker.playing(60, 100);
+    expect(sent[0]).toMatchObject({ startMs: 3000, seekMs: 0 });
+  });
+
+  it("keeps retries before the first sound and the formats of a switch", () => {
+    const { tracker, sent } = fixture();
+    tracker.select(track);
+    tracker.describe("audio/flac");
+    tracker.playing(0, 100);
+    tracker.finish("manual");
+    expect(sent.at(-1)).toMatchObject({ retries: 0, format: "audio/flac" });
+    expect(sent.at(-1)!.previousFormat).toBeUndefined();
+    tracker.select(other);
+    tracker.describe("audio/ogg");
+    tracker.retried();
+    tracker.playing(0, 100);
+    tracker.retried();
+    tracker.finish("manual");
+    expect(sent.at(-1)).toMatchObject({ retries: 2, format: "audio/ogg", previousFormat: "audio/flac" });
+    tracker.select(track);
+    tracker.retried();
+    tracker.select(other);
+    tracker.playing(0, 100);
+    expect(sent.at(-1)).toMatchObject({ retries: 0, previousFormat: "audio/ogg" });
+  });
+
   it("records actual start, not selection or an error before playback", () => {
     const { tracker, sent, tick } = fixture();
     tracker.select(track, "playlist", "advance");

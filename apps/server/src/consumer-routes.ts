@@ -160,7 +160,7 @@ export function registerConsumerRoutes(app: FastifyInstance, s: Services, artwor
         const file = await db.mediaFile.findFirst({ where: { id: params.fileId, ownerId: user.id } });
         invariant(file && !file.path.startsWith("missing/"), 404, "file_not_found", "Файл не найден");
         if (!stream) reply.header("etag", `"${file.hash}"`);
-        return sendMediaFile(request, reply, storagePath(s.storageRoot, file.path), file, stream ? params.index! : false);
+        return sendMediaFile(db, request, reply, storagePath(s.storageRoot, file.path), file, stream ? params.index! : false);
       },
     });
 }

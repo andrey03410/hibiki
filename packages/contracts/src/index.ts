@@ -5,8 +5,16 @@ export const playbackTimingShape = {
   startMs: playbackCounter.optional(),
   stalls: playbackCounter.optional(),
   stallMs: playbackCounter.optional(),
+  seekMs: playbackCounter.optional(),
+  retries: playbackCounter.optional(),
+  format: z.string().max(80).optional(),
+  previousFormat: z.string().max(80).optional(),
 };
-export type PlaybackTiming = { startMs?: number; stalls?: number; stallMs?: number };
+export type PlaybackTiming = {
+  startMs?: number; stalls?: number; stallMs?: number;
+  /** Waiting for sound after a seek, repeated media requests, MIME types of this and the previous track. */
+  seekMs?: number; retries?: number; format?: string; previousFormat?: string;
+};
 
 export const tagGroupSchema = z.enum(["source", "artist", "genre", "mood", "extra"]);
 export const performanceSchema = z.enum(["unknown", "ost", "vocal"]);

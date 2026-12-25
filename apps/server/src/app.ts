@@ -707,7 +707,7 @@ export async function createApp(options: { db: Db; storageRoot: string; webRoot?
         invariant(file, 404, "file_not_found", "Файл не найден");
         reply.header("cache-control", kanameEnabled() ? "private, no-store" : "private, max-age=3600")
           .header("x-content-type-options", "nosniff");
-        return sendMediaFile(request, reply, storagePath(storageRoot, file.path), file, audio);
+        return sendMediaFile(db, request, reply, storagePath(storageRoot, file.path), file, audio);
       },
     });
   }

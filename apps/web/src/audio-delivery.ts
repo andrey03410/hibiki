@@ -9,6 +9,10 @@ const INDEX_BUDGET = 2 * MiB;
 const LARGE_FILE_TAIL_BUDGET = 16 * MiB;
 const FLAC_PREFIX_BUDGET = 8 * MiB;
 const NEXT_SECONDS = 25;
+// The last Ogg page holds the duration. The decoder reads up to one maximum page before it plays.
+const OGG_LAST_PAGE = 65_307;
+// The start and the end of an Ogg file share the link, and playback needs both.
+const OGG_START_SECONDS = 3;
 const PAGE = 64 * 1024;
 const CHROME_PAGE = 32 * 1024;
 const WEBKIT_PAGE = 16 * 1024;
@@ -43,12 +47,13 @@ export function ownedAudioFile(source?: SourceDto, duration?: number | null): Au
   const hint = source.playbackHints;
   const audioStart = hint && Number.isSafeInteger(hint.audioStart) && hint.audioStart >= 0 && hint.audioStart < size
     ? hint.audioStart : undefined;
-  const tail = hint?.tailStart;
+  const tail = hint?.tailStart ?? (source.mime === "audio/ogg" && size > 512 * 1024 ? size - OGG_LAST_PAGE : undefined);
   const tailStart = tail && Number.isSafeInteger(tail) && tail > (audioStart ?? 0) && tail < size ? tail : undefined;
   if (size > MAX_RETAINED && tailStart !== undefined && size - tailStart > LARGE_FILE_TAIL_BUDGET) return;
   return { url: path, size, mime: source.mime, duration, shared: source.shared,
     audioStart, tailStart, prefix: prefixBytes(size, audioStart ?? 0, duration, tailStart ? size - tailStart : 0,
-      source.mime === "audio/flac" ? FLAC_PREFIX_BUDGET : INDEX_BUDGET) };
+      source.mime === "audio/flac" ? FLAC_PREFIX_BUDGET : INDEX_BUDGET,
+      source.mime === "audio/ogg" && tailStart ? OGG_START_SECONDS : 10) };
 }
 
 // Older library entries can lack hints until the worker has indexed their headers.
@@ -104,6 +109,7 @@ class AudioBytes {
   private authorizing = false;
   onChange?: () => void;
   onFailure?: (reason: Failure) => void;
+  onRetry?: () => void;
 
   constructor(readonly file: AudioFile, private read: ReadFile) {
     this.audioStart = file.audioStart ?? 0;
@@ -398,6 +404,7 @@ class AudioBytes {
         if (!stop.aborted && job.cursor === job.end) return;
         if (stop.aborted || error instanceof AccessDenied || error instanceof MissingAudioView) throw error;
         playbackMark("audio-range-retry", { at: job.cursor, attempt });
+        this.onRetry?.();
         if (job.cursor > resumedAt) attempt = 0;
         retryError = error;
       } finally { watchdog.close(); job.checkTimeout = undefined; }
@@ -499,6 +506,8 @@ export class AudioDelivery {
   private state?: AudioCoverage;
   private listeners = new Set<() => void>();
   private timer?: ReturnType<typeof setTimeout>;
+  /** A media request of the selected track was repeated. */
+  onRetry?: () => void;
   constructor(private read: ReadFile = (url, init) => fetch(url, init)) {}
   snapshot = () => this.state;
   subscribe = (listener: () => void) => {
@@ -565,6 +574,7 @@ export class AudioDelivery {
       if (bytes.complete) this.publish();
       else this.timer ??= setTimeout(this.publish, 120);
     };
+    bytes.onRetry = () => { if (this.current?.bytes === bytes) this.onRetry?.(); };
     bytes.onFailure = reason => {
       if (this.current?.bytes !== bytes) return;
       this.clear();

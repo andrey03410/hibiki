@@ -588,6 +588,13 @@ export function PlayerProvider({
   const videoCoverage = useSyncExternalStore(videoDelivery.subscribe, videoDelivery.snapshot);
   const [videoIntent, setVideoIntent] = useState(false);
   useLayoutEffect(() => () => { delivery.clear(); videoDelivery.clear(); }, [delivery, videoDelivery]);
+  useLayoutEffect(() => {
+    delivery.onRetry = () => history.retried();
+    return () => { delivery.onRetry = undefined; };
+  }, [delivery, history]);
+  useLayoutEffect(() => {
+    history.describe(source?.provider === "youtube" ? "youtube" : source?.mime);
+  }, [history, sourceKey, source?.mime]);
   useLayoutEffect(() => listenForAudioRanges(delivery, (token, range) => videoDelivery.response(token, range)),
     [delivery, videoDelivery]);
   useLayoutEffect(() => {
@@ -695,9 +702,11 @@ export function PlayerProvider({
   const phase = useSyncExternalStore(feedback.subscribe, feedback.snapshot);
   useLayoutEffect(() => feedback.subscribe(() => {
     if (feedback.snapshot() === "waiting") {
-      history.waiting(false);
+      if (native.current?.seeking) history.seekWaiting();
+      else history.waiting(false);
       playbackMark("audio-wait", { ahead: delivery.bufferedAhead() });
-    } else if (feedback.snapshot() === "idle") history.endWait();
+    } else if (feedback.snapshot() === "playing") history.endSeekWait();
+    else if (feedback.snapshot() === "idle") history.endWait();
   }), [feedback, history, delivery]);
   useEffect(() => { if (phase === "playing" && videoKey) setArmedVideoKey(videoKey); }, [phase, videoKey]);
   useEffect(() => { if (phase === "playing") firstSound.current?.(); }, [phase, sourceKey]);

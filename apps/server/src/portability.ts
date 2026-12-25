@@ -249,6 +249,9 @@ const attemptSchema = z.strictObject({
   reason: z.enum(["playing", "ended", "manual", "error", "interrupted"]),
   listened: z.number().nonnegative(), seeks: counter, startMs: counter.nullable(),
   stalls: counter, stallMs: counter,
+  // Absent in copies made before these waits were recorded.
+  seekMs: counter.default(0), retries: counter.default(0),
+  format: z.string().max(80).nullable().default(null), previousFormat: z.string().max(80).nullable().default(null),
 });
 type PortableAttempt = z.infer<typeof attemptSchema>;
 type PortableShare = z.infer<typeof shareManifestSchema>;
