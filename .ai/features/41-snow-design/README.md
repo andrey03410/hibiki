@@ -2,11 +2,11 @@
 id: 41
 title: Снежный дизайн и темы оформления
 track: product
-stage: review
+stage: merged
 branch: codex/41-snow-design
 pr: https://github.com/andrey03410/hibiki/pull/64
 started: 2026-12-25
-merged:
+merged: 2026-12-25
 ---
 
 # 41. Снежный дизайн и темы оформления
