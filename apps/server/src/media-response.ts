@@ -7,6 +7,7 @@ import { flacView } from "./audio-index";
 import type { Db } from "./db";
 import { fullSpeedMedia } from "./kaname";
 import { readOnlyMediaFlags } from "./media-playback";
+import { buildOggView } from "./ogg-view";
 import { buildAudioView, buildVideoView, readAudioRange, type AudioView } from "./mp4-audio";
 
 type CachedView = { loading: Promise<AudioView | null>; weight: number };
@@ -59,12 +60,12 @@ export async function sendMediaFile(db: Db, request: FastifyRequest, reply: Fast
         () => buildVideoView(handle, info.size, audio));
       invariant(view, 404, "visual_view_missing", "Видеоряд недоступен");
     } else if (audio) {
-      const flac = file.mime === "audio/flac";
-      invariant(flac || file.mime === "video/mp4", 404, "audio_view_missing", "Звуковая дорожка недоступна");
+      const flac = file.mime === "audio/flac", ogg = file.mime === "audio/ogg";
+      invariant(flac || ogg || file.mime === "video/mp4", 404, "audio_view_missing", "Звуковая дорожка недоступна");
       view = await cachedView(JSON.stringify([file.mime, file.id, file.hash, info.size, info.mtimeMs]),
-        () => flac ? flacView(db, file.id, handle, info.size) : buildAudioView(handle, info.size));
+        () => flac ? flacView(db, file.id, handle, info.size) : ogg ? buildOggView(handle, info.size) : buildAudioView(handle, info.size));
       invariant(view, 404, "audio_view_missing", "Звуковая дорожка недоступна");
-      reply.header("etag", `"${etag}-${flac ? "f1" : "a1"}"`);
+      reply.header("etag", `"${etag}-${flac ? "f1" : ogg ? "o1" : "a1"}"`);
     }
     if (typeof audio === "number" || (!audio && etag !== file.hash)) reply.header("etag", '"' + etag + '"');
     const size = view?.bytes ?? info.size;

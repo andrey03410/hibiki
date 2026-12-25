@@ -298,7 +298,8 @@ class AudioBytes {
       gap = this.gap(this.decoderStart, this.prefix);
       if (!gap) {
         priority = "low";
-        if (this.filling) {
+        // The decoder waits for the end of the file: the rest would share a slow link with it.
+        if (this.filling && !this.tailTransfer) {
           const large = size > MAX_RETAINED;
           const base = large ? Math.max(this.decoderStart, Math.floor(this.playheadByte / PAGE) * PAGE) : this.decoderStart;
           const limit = large ? Math.min(end, base + Math.floor(MAX_RETAINED * .8)) : end;
@@ -431,6 +432,7 @@ class AudioBytes {
     this.preloadTag = false;
     this.priority = "high";
     if (!this.unpaced && this.transfer?.rate && !this.filling && this.transfer.cursor < this.transfer.end) this.transfer.controller.abort();
+    if (!this.unpaced && this.tailTransfer?.rate && this.tailTransfer.cursor < this.tailTransfer.end) this.tailTransfer.controller.abort();
     if (this.file.audioStart !== undefined) this.prefix = this.startPrefix;
   }
   async fill() {

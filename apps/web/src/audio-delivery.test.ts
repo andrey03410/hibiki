@@ -49,6 +49,49 @@ describe("tab-local audio delivery", () => {
     expect(requested.sort()).toEqual([`bytes=0-${ogg.prefix - 1}`, `bytes=${tail}-${size - 1}`].sort());
     never.clear();
   });
+  it("starts the background fill only after the end the decoder waits for", async () => {
+    const server = origin();
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    // The end is requested from the start of the decoder's page.
+    const tail = bytes.length - 65_307, aligned = Math.floor(tail / 32_768) * 32_768;
+    const delivery = new AudioDelivery(async (url, init) => {
+      if (new Headers(init.headers).get("Range") === `bytes=${aligned}-${bytes.length - 1}`) await held;
+      return server.fetcher(url, init);
+    });
+    delivery.select({ ...file("song"), mime: "audio/ogg", duration: 60, audioStart: 0, tailStart: tail }, "song");
+    const requested = () => server.ranges.map(range => Number(/\d+/.exec(range)![0]));
+    void delivery.start().catch(() => {});
+    const filled = delivery.fill();
+    const reader = delivery.response("song", "bytes=0-")!.body!.getReader();
+    expect((await reader.read()).done).toBe(false);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(requested()).toEqual([0]);
+    // The decoder itself is never held back by the wait.
+    for (let at = 65_536; at < 200_000;) at += (await reader.read()).value!.length;
+    release();
+    await filled;
+    expect(delivery.snapshot()?.complete).toBe(true);
+    await reader.cancel();
+    delivery.clear();
+  });
+  it("lifts the speed limit of the end when a prepared track is selected", async () => {
+    const rates: [string, string | null][] = [];
+    const delivery = new AudioDelivery((_url, init) => {
+      const headers = new Headers(init.headers);
+      rates.push([headers.get("Range")!, headers.get("X-Hibiki-Audio-Rate")]);
+      return new Promise((_resolve, reject) => init.signal!.addEventListener("abort", () => reject(init.signal!.reason)));
+    });
+    const next = { ...file("next"), mime: "audio/ogg", duration: 60, audioStart: 0, tailStart: 1_114_112 };
+    void delivery.prepare(next);
+    expect(rates.find(([range]) => range.startsWith("bytes=1114112"))![1]).not.toBeNull();
+    rates.length = 0;
+    delivery.select(next, "next");
+    void delivery.start().catch(() => {});
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(rates.filter(([range]) => range.startsWith("bytes=1114112"))).toEqual([[`bytes=1114112-${bytes.length - 1}`, null]]);
+    delivery.clear();
+  });
   it("keeps one request for a short Ogg file", () => {
     const short = ownedAudioFile({ id: "s", provider: "local", status: "available",
       streamUrl: "/files/id", mime: "audio/ogg", bytes: 120_000, playbackHints: {audioStart: 0} }, 3)!;

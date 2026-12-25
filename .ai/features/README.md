@@ -25,6 +25,7 @@
 | [37. Быстрый старт во время догрузки](37-start-latency/README.md) | `merged` | [PR №57](https://github.com/andrey03410/hibiki/pull/57), автономно, 834 теста, Chrome на стенде и замеры на проде, [проверка](37-start-latency/verify.md) |
 | [38. Свой клип к общему звуку](38-clip-over-shared-sound/README.md) | `merged` | [PR №60](https://github.com/andrey03410/hibiki/pull/60), автономно, [issue 58](https://github.com/andrey03410/hibiki/issues/58), [проверка](38-clip-over-shared-sound/verify.md) |
 | [39. Просмотр обложек через MCP](39-cover-view/README.md) | `merged` | [PR №61](https://github.com/andrey03410/hibiki/pull/61), автономно, [проверка](39-cover-view/verify.md) |
+| [40. Быстрый старт Ogg с обложкой](40-ogg-cover-start/README.md) | `merged` | [PR №62](https://github.com/andrey03410/hibiki/pull/62), автономно, 881 тест, Chrome на стенде, все Ogg прода, [проверка](40-ogg-cover-start/verify.md) |
 
 Процесс — [feature](../../.claude/skills/feature/SKILL.md).
 
