@@ -50,8 +50,7 @@ async function change(target: object, bytes: Uint8Array, who = client) {
   return send(uploadUrl, bytes);
 }
 async function get(userId: string, url: string) {
-  const { token } = await app.auth.createToken(userId, "read");
-  return app.inject({ url, headers: { cookie: "hibiki_session=" + await app.auth.createSession(userId), authorization: "Bearer " + token } });
+  return app.inject({ url, headers: { cookie: "hibiki_session=" + await app.auth.createSession(userId) } });
 }
 const youtube = async (owner: string, externalId: string) =>
   (await ctx.library.upsertYoutube(owner, { externalId, title: externalId, thumbnail: `https://i.ytimg.com/vi/${externalId}/hqdefault.jpg` })).item;
