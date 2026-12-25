@@ -392,7 +392,8 @@
   .m-player-close { display: grid; position: absolute; z-index: 4; top: 10px; left: var(--content-pad); background: var(--s3); color: var(--text); }
   .watch-layout { display: block; height: auto; }
   .watch-stage:not(:fullscreen, .is-viewport-fullscreen) { height: calc(100svh - env(safe-area-inset-top) - 34px); min-height: 440px; gap: 14px; }
-  .watch-show { padding-top: 52px; } .watch-media { padding: 9px; border-radius: 26px; width: min(100%, (100cqh - 52px) * 16 / 9); } .is-audio .watch-media { width: min(100%, 100cqh - 52px); }
+  .watch-controls .icon-button { width: var(--touch); }
+  .watch-show { padding-top: 52px; } .watch-media { --frame: 9px; border-radius: 26px; width: min(100% - 2 * var(--frame), (100cqh - 52px - 2 * var(--frame)) * 16 / 9); } .is-audio .watch-media { width: calc(min(100%, 100cqh - 52px) - 2 * var(--frame)); }
   .watch-media > :not(.clip-status), .audio-cover { border-radius: 18px; } .watch-media .composition-clip { inset: 9px; width: calc(100% - 18px); height: calc(100% - 18px); }
   .watch-stage { grid-template-columns: minmax(0, 1fr); }
   .watch-controls { padding: 16px min(14px, 3vw) 14px; border-radius: 24px; } .watch-title h1 { font-size: 21px; } .watch-title p { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; white-space: nowrap; } .watch-title p > * { flex: none; }
